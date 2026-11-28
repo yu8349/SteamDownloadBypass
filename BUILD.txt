@@ -1,4 +1,4 @@
-Steam Download Bypass 4.0.0 - source build
+Steam Download Bypass 4.0.1 - source build
 
 Build on Windows x64 with a MinGW-w64 C++17 compiler and NSIS 3.x.
 The release was built with GCC 16.1 and NSIS 3.11.
@@ -16,3 +16,26 @@ The bundled json.hpp is nlohmann/json 3.12.0; see ThirdPartyNotices.txt.
 
 This source archive intentionally excludes build tools, local test records,
 learned IP addresses, personal subscriptions and installed runtime data.
+
+4.0.1 is the legacy fixed-pipe branch: verge-mihomo and the older AppData
+runtime layout. Its target is Clash Verge Rev 2.4.5 with mihomo 1.19.19. Native
+regressions/build checks do not replace actual 4.0.1 install/uninstall testing;
+that verification is to be performed manually by the user. It does not add the
+4.1 service-pipe/runtime compatibility features for
+Clash Verge Rev 2.5.10, and it does not support in-place installation.
+
+Uninstall keeps Clash running and commits the filtered exclusion list through
+its official TUN editor using a temporary UI Automation client. The worker does
+not create a resident GUI monitor. The manager stops and disables its owned
+task before reading final ownership data, then removes its script/DNS changes,
+saves the exclusion list via Clash, reopens the editor for verification, and
+checks the persisted/generated files, live core and owned routes. Original
+baseline entries and unrelated later exclusions are protected.
+The automated editor targets the current user's standard AppData Roaming
+profile and the Chinese 2.4.5 interface. Portable/custom Clash profiles are
+rejected before cleanup; the tool installation directory remains configurable.
+
+Unsupported or ambiguous interfaces and failed checks preserve recovery data
+and the installation record, keep the background task stopped/disabled, and
+report incomplete uninstall. Do not treat a core reload alone as proof that
+Clash's cached settings were synchronized.

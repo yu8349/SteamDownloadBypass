@@ -6,17 +6,17 @@
 !include "x64.nsh"
 !include "WinVer.nsh"
 Name "Steam 下载直连助手"
-OutFile "dist\SteamDownloadBypass-Setup-4.0.0-x64.exe"
+OutFile "dist\SteamDownloadBypass-Setup-4.0.1-x64.exe"
 InstallDir "$PROGRAMFILES64\Steam Download Bypass"
 InstallDirRegKey HKCU "Software\SteamDownloadBypass" "InstallRoot"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.0.0.0"
+VIProductVersion "4.0.1.0"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.0.0"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.0.1"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase
@@ -41,6 +41,7 @@ Page custom PathsCreate PathsLeave
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\使用说明.txt"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !insertmacro MUI_PAGE_FINISH
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "请打开 Clash Verge 主窗口，并关闭已打开的设置对话框。卸载时会通过 Clash 自身的设置界面同步清理本工具的排除项，无需退出或重启 Clash，保留其他规则。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
@@ -149,7 +150,7 @@ Function PathsCreate
   ${NSD_CreateBrowseButton} 86% 92u 14% 14u "浏览..."
   Pop $R0
   ${NSD_OnClick} $R0 BrowseCore
-  ${NSD_CreateLabel} 0 120u 100% 30u "安装后会为当前账户创建登录启动任务。$\r$\n请先运行一次 Clash Verge Rev，并使用同一个管理员账户安装。"
+  ${NSD_CreateLabel} 0 120u 100% 30u "安装后会为当前账户创建登录启动任务。$\r$\n请打开 Clash 主窗口并关闭其设置对话框，使用同一个管理员账户安装。"
   Pop $R0
   nsDialogs::Show
 FunctionEnd
@@ -234,7 +235,7 @@ Section "安装"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\SteamDownloadBypass" "InstallRoot" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayName" "Steam 下载直连助手"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.1"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
@@ -271,6 +272,12 @@ Function .onInstFailed
   ${EndIf}
 FunctionEnd
 Function un.onInit
+  System::Call 'kernel32::CreateMutexW(p 0,i 0,w "Local\SteamDownloadBypassInstaller") p .r0 ?e'
+  Pop $R1
+  ${If} $R1 == 183
+    MessageBox MB_ICONSTOP "另一个安装或卸载程序正在运行。"
+    Abort
+  ${EndIf}
   SetRegView 64
   SetShellVarContext current
   StrCpy $PowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
@@ -281,7 +288,8 @@ Function un.onInit
   FileClose $R9
 FunctionEnd
 Section "Uninstall"
-  nsExec::ExecToStack /TIMEOUT=120000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
+  DetailPrint "正在同步清理 Clash 设置和当前配置，请保持 Clash 运行，暂勿操作其界面。"
+  nsExec::ExecToStack /TIMEOUT=300000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"
@@ -308,4 +316,5 @@ Section "Uninstall"
   Delete "$INSTDIR\installation.json"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
+  SetErrorLevel 0
 SectionEnd

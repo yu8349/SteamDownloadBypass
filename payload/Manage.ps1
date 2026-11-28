@@ -75,11 +75,12 @@ function Apply-Inputs([string]$base,$before,$after,[switch]$SkipMissing){
   try {foreach($key in @('script','base','live')){if($SkipMissing -and -not (Test-Path -LiteralPath $paths[$key])){continue};if($before[$key] -ne $after.$key){if([IO.File]::ReadAllText($paths[$key]) -ne $before[$key]){throw 'Clash 配置在安装期间发生变化，请重试。'};Atomic $paths[$key] $after.$key;$written+=@($key)}}}
   catch {foreach($key in $written){if([IO.File]::ReadAllText($paths[$key]) -eq $after.$key){Atomic $paths[$key] $before[$key]}};throw}
 }
-function Stop-OwnedTask($record){
+function Stop-OwnedTask($record,[switch]$Disable){
   $task=Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue
-  if($task){if(@($task.Actions).Count -ne 1 -or (Full $task.Actions[0].Execute) -ne (Full $record.executable) -or $task.Actions[0].Arguments -ne ('--dir "'+$record.dataRoot+'"')){throw '同名计划任务属于其他程序，已停止操作。'};Stop-ScheduledTask -TaskName $record.taskName}
+  if($task){if(@($task.Actions).Count -ne 1 -or (Full $task.Actions[0].Execute) -ne (Full $record.executable) -or $task.Actions[0].Arguments -ne ('--dir "'+$record.dataRoot+'"')){throw '同名计划任务属于其他程序，已停止操作。'};if($Disable){Disable-ScheduledTask -TaskName $record.taskName|Out-Null};Stop-ScheduledTask -TaskName $record.taskName}
   $processes=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -eq $record.executable -and $_.CommandLine -and $_.CommandLine.Contains($record.dataRoot)})
   foreach($p in $processes){Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue}
+  if(@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -eq $record.executable -and $_.CommandLine -and $_.CommandLine.Contains($record.dataRoot)}).Count){throw '后台更新程序未能停止，未继续修改配置。'}
 }
 function Start-OwnedTask($record){
   $action=New-ScheduledTaskAction -Execute $record.executable -Argument ('--dir "'+$record.dataRoot+'"') -WorkingDirectory $record.installRoot
@@ -90,8 +91,12 @@ function Start-OwnedTask($record){
   Start-ScheduledTask -TaskName $record.taskName
 }
 function Reload([string]$exe,[string]$data){try{Run $exe @('--reload','--dir',$data) 15000|Out-Null;return $true}catch{return $false}}
+function Assert-StandardClashBase([string]$candidate){
+  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.1 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
+}
 function Validate-Paths {
   $script:base=Full (Ini 'ClashBase');$script:steamDir=Full (Ini 'SteamDir');$script:core=Full (Ini 'Core');$script:pipe=Ini 'Pipe' 'verge-mihomo'
+  Assert-StandardClashBase $base
   if($pipe -notmatch '^[a-zA-Z0-9._-]{1,100}$'){throw '接口名称无效。'}
   foreach($p in @($InstallRoot,$base,$steamDir,$core,$dataRoot)){Ensure-NoLinks $p}
   if((Full $InstallRoot) -eq ([IO.Path]::GetPathRoot($InstallRoot).TrimEnd('\'))){throw '请选择独立的程序子文件夹。'}
@@ -128,20 +133,25 @@ try {
   if($Action -eq 'Install'){
     # NSIS copied only its known files into the selected directory after Validate.
     $script:base=Full (Ini 'ClashBase');$script:steamDir=Full (Ini 'SteamDir');$script:core=Full (Ini 'Core');$script:pipe=Ini 'Pipe' 'verge-mihomo'
+    Assert-StandardClashBase $base
     $existing=$null;if(Test-Path -LiteralPath (Join-Path $dataRoot 'installation.json')){$existing=Json (Join-Path $dataRoot 'installation.json')}
     if($existing -and ($existing.productId -ne $productId -or $existing.ownerSid -ne $sid.Value -or (Full $existing.installRoot) -ne (Full $InstallRoot) -or (Full $existing.base) -ne $base)){throw '安装记录与目标路径不匹配。'}
     $current=Read-Inputs $base
     if(-not $existing -and $current.script -match 'BEGIN STEAM TUN BYPASS|BEGIN STEAM DOWNLOAD BYPASS'){throw '检测到其他版本正在管理此配置，已取消安装。'}
     $exe=Join-Path $InstallRoot 'SteamDownloadBypass.exe';$instance=if($existing){$existing.instanceId}else{[guid]::NewGuid().ToString()}
-    $record=[pscustomobject]@{productId=$productId;version='4.0.0';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
+    $record=[pscustomobject]@{productId=$productId;version='4.0.1';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
     $validator=Join-Path $InstallRoot 'MihomoValidator.exe'
-    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.0'}
+    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.1'}
     $beforeChanged=$false;$createdTask=$false;$createdData=$false
     try {
       Assert-DataRoot $dataRoot
       Protected-Directory $InstallRoot
       $createdData=-not (Test-Path -LiteralPath $dataRoot)
       Protected-Directory $dataRoot
+      Save (Join-Path $dataRoot 'install-ui-check-input.json') @{base=$base;pipeName=$pipe}
+      Run $exe @('--check-clash-ui',(Join-Path $dataRoot 'install-ui-check-input.json'),(Join-Path $dataRoot 'install-ui-check-output.json')) 15000|Out-Null
+      $uiReady=Json (Join-Path $dataRoot 'install-ui-check-output.json')
+      if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始写入 Clash 配置：请打开当前账户的 Clash 主窗口并关闭设置对话框后重试安装。'}
       Copy-Item -LiteralPath $core -Destination $validator -Force
       if($existing){Stop-OwnedTask $existing}else{
         $manifest=Json (Join-Path $InstallRoot 'seed-domains.json')
@@ -155,7 +165,7 @@ try {
         Apply-Inputs $base $current $after;$beforeChanged=$true
       }
       Save (Join-Path $dataRoot 'settings.json') $settings;Save (Join-Path $dataRoot 'installation.json') $record
-      Reload $exe $dataRoot|Out-Null
+      if(-not (Reload $exe $dataRoot)){throw '无法将安装配置应用到运行中的 mihomo，已停止安装。'}
       $createdTask=$true;Start-OwnedTask $record
       Save (Join-Path $InstallRoot 'installation.json') $record
       foreach($name in @('setup-input.json','setup-output.json','setup-candidate.yaml')){$p=Join-Path $dataRoot $name;if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force}}
@@ -166,7 +176,7 @@ try {
       if($beforeChanged){try{
         $files=@{script=(Join-Path $base 'profiles\Script.js');base=(Join-Path $base 'config.yaml');live=(Join-Path $base 'clash-verge.yaml')}
         foreach($key in $files.Keys){$present=[IO.File]::ReadAllText($files[$key]);if($present -eq $after.$key){Atomic $files[$key] $current[$key]}elseif($present -ne $current[$key]){$recovered=$false}}
-        Reload $exe $dataRoot|Out-Null
+        if(-not (Reload $exe $dataRoot)){$recovered=$false}
       }catch{$recovered=$false}}
       if($existing){try{Start-OwnedTask $existing}catch{}}
       elseif($recovered -and $createdData){
@@ -182,27 +192,53 @@ try {
     Assert-DataRoot $record.dataRoot -AllowLegacy
     $dataRoot=Full $record.dataRoot
     Ensure-NoLinks $InstallRoot;Ensure-NoLinks $dataRoot;Ensure-NoLinks $record.base
-    $baseline=Json (Join-Path $dataRoot 'baseline.json');$current=Read-Inputs $record.base $baseline;$settings=Json (Join-Path $dataRoot 'settings.json')
-    $manifest=Json (Join-Path $dataRoot 'manifest.json')
-    $state=if(Test-Path -LiteralPath (Join-Path $dataRoot 'state.json')){Json (Join-Path $dataRoot 'state.json')}else{[pscustomobject]@{seedDomains=@($manifest.domains);learnedDomains=[pscustomobject]@{};managedCidrs=@($manifest.cidrs)}}
-    $domains=@($state.seedDomains)+@($state.learnedDomains.PSObject.Properties.Name)|Where-Object {$_}
-    if(-not $domains){$domains=@((Json (Join-Path $dataRoot 'manifest.json')).domains)}
-    Save (Join-Path $dataRoot 'remove-input.json') @{inputs=$current;baseline=$baseline;instanceId=$record.instanceId;managedCidrs=@($state.managedCidrs);managedDomains=@($domains)}
-    Run $record.executable @('--remove-config',(Join-Path $dataRoot 'remove-input.json'),(Join-Path $dataRoot 'remove-output.json'))|Out-Null
-    $after=Json (Join-Path $dataRoot 'remove-output.json')
-    Atomic (Join-Path $dataRoot 'remove-candidate.yaml') $after.live
-    $complete=@('config.yaml','clash-verge.yaml','profiles\Script.js'|Where-Object {-not (Test-Path -LiteralPath (Join-Path $record.base $_))}).Count -eq 0
-    if($complete -and (Test-Path -LiteralPath $settings.core)){Run $settings.core @('-t','-d',$record.base,'-f',(Join-Path $dataRoot 'remove-candidate.yaml'))|Out-Null}
-    Stop-OwnedTask $record
+    $settings=Json (Join-Path $dataRoot 'settings.json')
+    Save (Join-Path $dataRoot 'uninstall-ui-check-input.json') @{base=$record.base;pipeName=$settings.pipeName}
+    Run $record.executable @('--check-clash-ui',(Join-Path $dataRoot 'uninstall-ui-check-input.json'),(Join-Path $dataRoot 'uninstall-ui-check-output.json')) 15000|Out-Null
+    $uiReady=Json (Join-Path $dataRoot 'uninstall-ui-check-output.json')
+    if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始卸载：请打开当前账户的 Clash Verge 主窗口，并关闭其设置对话框后重试。'}
+    # Suspend the owned task before taking the final ownership/config snapshot.
+    # A canceled cleanup must not allow it to add entries again at next logon.
+    Stop-OwnedTask $record -Disable
     try {
+      $baseline=Json (Join-Path $dataRoot 'baseline.json');$current=Read-Inputs $record.base $baseline
+      $manifest=Json (Join-Path $dataRoot 'manifest.json')
+      $state=if(Test-Path -LiteralPath (Join-Path $dataRoot 'state.json')){Json (Join-Path $dataRoot 'state.json')}else{[pscustomobject]@{}}
+      $domains=@(@($manifest.domains)+@($state.seedDomains)+@($state.learnedDomains.PSObject.Properties.Name)+@($state.managedDomainsHistory)|Where-Object {$_}|Select-Object -Unique)
+      $managedCidrs=@(@($manifest.cidrs)+@($state.managedCidrs)+@($state.managedCidrsHistory)|Where-Object {$_}|Select-Object -Unique)
+      $request=@{inputs=$current;baseline=$baseline;instanceId=$record.instanceId;managedCidrs=@($managedCidrs);managedDomains=@($domains)}
+      Save (Join-Path $dataRoot 'remove-input.json') $request
+      Run $record.executable @('--remove-config',(Join-Path $dataRoot 'remove-input.json'),(Join-Path $dataRoot 'remove-output.json'))|Out-Null
+      $after=Json (Join-Path $dataRoot 'remove-output.json')
+      Atomic (Join-Path $dataRoot 'remove-candidate.yaml') $after.live
+      foreach($name in @('config.yaml','clash-verge.yaml','profiles\Script.js')){if(-not (Test-Path -LiteralPath (Join-Path $record.base $name))){throw 'Clash 配置文件不完整，已保留安装和恢复数据。'}}
+      if(-not (Test-Path -LiteralPath $settings.core)){throw '缺少配置验证程序，已保留安装和恢复数据。'}
+      Run $settings.core @('-t','-d',$record.base,'-f',(Join-Path $dataRoot 'remove-candidate.yaml'))|Out-Null
+      $backup=Join-Path $dataRoot 'uninstall-backup.json'
+      if(-not (Test-Path -LiteralPath $backup)){Save $backup @{before=$current;after=$after;managedCidrs=$managedCidrs;managedDomains=$domains;time=[DateTime]::UtcNow.ToString('o')}}
       Run $record.executable @('--release-routes','--dir',$dataRoot)|Out-Null
-      Apply-Inputs $record.base $current $after -SkipMissing
-    } catch {Start-OwnedTask $record;throw}
-    Reload $record.executable $dataRoot|Out-Null
-    Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction SilentlyContinue
+      Apply-Inputs $record.base $current $after
+      Save (Join-Path $dataRoot 'uninstall-ui-input.json') @{base=$record.base;pipeName=$settings.pipeName;managedCidrs=$managedCidrs;baselineCidrs=@($after.baselineCidrs)}
+      Run $record.executable @('--sync-clash-ui',(Join-Path $dataRoot 'uninstall-ui-input.json'),(Join-Path $dataRoot 'uninstall-ui-output.json')) 90000|Out-Null
+      $ui=Json (Join-Path $dataRoot 'uninstall-ui-output.json')
+      if($ui.synchronized -isnot [bool] -or -not $ui.synchronized -or $null -eq $ui.expectedCidrs){throw '未能确认 Clash 设置界面的排除项已同步。'}
+      if(-not (Reload $record.executable $dataRoot)){throw 'Clash 界面已保存，但运行内核的完整配置刷新未通过，已保留恢复资料。'}
+      $request.base=$record.base;$request.pipeName=$settings.pipeName;$request.expectedCidrs=@($ui.expectedCidrs);$request.routeState=$state
+      Save (Join-Path $dataRoot 'uninstall-verify-input.json') $request
+      Run $record.executable @('--verify-uninstall',(Join-Path $dataRoot 'uninstall-verify-input.json'),(Join-Path $dataRoot 'uninstall-verify-output.json')) 30000|Out-Null
+      $verified=Json (Join-Path $dataRoot 'uninstall-verify-output.json')
+      if($verified.verified -isnot [bool] -or -not $verified.verified){throw '卸载后的配置或路由验证未通过。'}
+    } catch {
+      # The official GUI may already have committed an updated memory state.
+      # Never restore stale files underneath it or restart the updater here.
+      Put 'KeepFiles' '1'
+      throw ('卸载未完成，后台任务已停止并停用，程序和 data 恢复资料已保留。请保持 Clash Verge 运行、关闭其他对话框后重新运行卸载；不要直接删除 data。'+$_.Exception.Message)
+    }
+    if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction Stop}
+    if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){throw '配置已清理，但启动任务未能删除；已保留 data，请重新运行卸载。'}
     Remove-OwnedData $dataRoot -AllowLegacy
     $legacyParent=Full (Join-Path $env:ProgramData $product)
     if((Full $dataRoot) -eq (Full $legacyDataRoot) -and (Test-Path -LiteralPath $legacyParent) -and -not @(Get-ChildItem -LiteralPath $legacyParent -Force).Count){Remove-Item -LiteralPath $legacyParent -Force}
-    Put 'OK' '1';Put 'Message' '卸载完成，已移除本工具的路由、规则和启动任务。';exit 0
+    Put 'OK' '1';Put 'Message' '卸载完成，Clash 当前配置、设置排除项及运行内核已同步清理，已移除本工具的路由和启动任务。';exit 0
   }
 } catch {Put 'OK' '0';Put 'Message' $_.Exception.Message;exit 1}
