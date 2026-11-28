@@ -1,0 +1,24 @@
+# Publish only the reviewed source, documents and release artifacts.
+*
+!.gitignore
+!.gitattributes
+!README.md
+!CHANGELOG.md
+!BUILD.txt
+!build.ps1
+!installer.nsi
+!src/
+!src/worker.cpp
+!src/lifecycle.hpp
+!src/json.hpp
+!payload/
+!payload/Manage.ps1
+!payload/seed-domains.json
+!payload/ThirdPartyNotices.txt
+!payload/使用说明.txt
+!dist/
+!dist/SteamDownloadBypass-Setup-4.0.0-x64.exe
+!dist/SHA256SUMS.txt
+!dist/使用说明.txt
+# ZIP archives remain local distribution artifacts and are never tracked.
+*.zip

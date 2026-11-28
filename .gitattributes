@@ -1,0 +1,2 @@
+# Preserve release source and archive bytes, including Windows script encoding.
+* -text

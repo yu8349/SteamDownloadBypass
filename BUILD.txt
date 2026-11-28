@@ -1,0 +1,18 @@
+Steam Download Bypass 4.0.0 - source build
+
+Build on Windows x64 with a MinGW-w64 C++17 compiler and NSIS 3.x.
+The release was built with GCC 16.1 and NSIS 3.11.
+
+1. Put g++ on PATH, or provide its path with -Cxx.
+2. Set NSIS_ROOT to your NSIS directory.
+3. Run: powershell -ExecutionPolicy Bypass -File build.ps1
+
+The build creates payload/SteamDownloadBypass.exe and then the standard NSIS
+setup executable in dist. The installer embeds only the explicitly listed
+payload files. It does not embed local settings, logs, states or tests.
+
+--self-test runs the native regression tests without loading a user's settings.
+The bundled json.hpp is nlohmann/json 3.12.0; see ThirdPartyNotices.txt.
+
+This source archive intentionally excludes build tools, local test records,
+learned IP addresses, personal subscriptions and installed runtime data.

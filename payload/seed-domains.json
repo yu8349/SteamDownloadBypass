@@ -1,0 +1,20 @@
+{
+  "domains": [
+    "+.steamcontent.com",
+    "client-download.steampowered.com",
+    "dl.steam.clngaa.com",
+    "dl.steam.cyngaa.com",
+    "dl.steam.ksyna.com",
+    "download.steampowered.com",
+    "gstore.val.smogfly.com",
+    "st.dl.bscstorage.net",
+    "st.dl.eccdnx.com",
+    "st.dl.pinyuncloud.com",
+    "steamcontent.com",
+    "xz.hzywinf.com",
+    "xz.pphimalayanrt.com",
+    "xz.sycontroller.com",
+    "yif.gdtstream.com"
+  ],
+  "cidrs": []
+}
