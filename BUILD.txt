@@ -1,4 +1,4 @@
-Steam Download Bypass 4.0.0 - source build
+Steam Download Bypass 4.1.0 - source build
 
 Build on Windows x64 with a MinGW-w64 C++17 compiler and NSIS 3.x.
 The release was built with GCC 16.1 and NSIS 3.11.
@@ -16,3 +16,17 @@ The bundled json.hpp is nlohmann/json 3.12.0; see ThirdPartyNotices.txt.
 
 This source archive intentionally excludes build tools, local test records,
 learned IP addresses, personal subscriptions and installed runtime data.
+
+Controller compatibility: Windows named pipes are probed for the current user.
+The installer requires a running, reachable mihomo API before changing files.
+The worker preserves provider and SSH resource paths in service runtime YAML.
+Runtime data remains in the selected installation directory\data.
+Cross-version compatibility must be validated against a running client; the
+version number alone does not establish a compatible control interface.
+
+In-place updates support existing 4.0/4.1 installations owned by the same
+Windows account in the same installation directory, with data under data/.
+The installer stops the old task and preserves its data and original baseline.
+Transactional upgrade backups and a recovery entry point are stored under
+upgrade-backups/. Older ProgramData layouts and 3.1 require uninstall first.
+Upgrade backup/recovery artifacts are private runtime files, never distributable.

@@ -8,7 +8,7 @@ if(-not (Test-Path -LiteralPath $compiler)){$compiler=Join-Path $NsisRoot 'maken
 if(-not (Test-Path -LiteralPath $compiler)){throw 'Install NSIS or set NSIS_ROOT to its directory'}
 if(-not $PackageOnly){
 Push-Location (Join-Path $root 'src')
-try {& $Cxx -std=c++17 -Os -DNDEBUG -s -static -municode -mwindows worker.cpp -o '..\payload\SteamDownloadBypass.exe' -liphlpapi -lws2_32 -lshell32;if($LASTEXITCODE -ne 0){throw 'Worker compilation failed'}}finally{Pop-Location}
+try {& $Cxx -std=c++17 -Os -DNDEBUG -s -static -municode -mwindows worker.cpp -o '..\payload\SteamDownloadBypass.exe' -liphlpapi -lws2_32 -lshell32 -ladvapi32;if($LASTEXITCODE -ne 0){throw 'Worker compilation failed'}}finally{Pop-Location}
 foreach($file in @((Join-Path $root 'installer.nsi'),(Join-Path $root 'payload\Manage.ps1'))){[IO.File]::WriteAllText($file,[IO.File]::ReadAllText($file),[Text.UTF8Encoding]::new($true))}
 Push-Location $root
 try {& $compiler /V3 /INPUTCHARSET UTF8 installer.nsi;if($LASTEXITCODE -ne 0){throw 'Installer compilation failed'}}finally{Pop-Location}
@@ -24,11 +24,11 @@ function Write-Archive([string]$destination,[string]$inputRoot,[string[]]$entrie
     Move-Item -LiteralPath $temporary -Destination $destination -Force
   }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
 }
-$sourceEntries=@('src/worker.cpp','src/lifecycle.hpp','src/json.hpp','payload/Manage.ps1','payload/seed-domains.json','payload/ThirdPartyNotices.txt','payload/使用说明.txt','installer.nsi','build.ps1','BUILD.txt')
-Write-Archive (Join-Path $dist 'SteamDownloadBypass-Source-4.0.0.zip') $root $sourceEntries
+$sourceEntries=@('src/worker.cpp','src/controller.hpp','src/live_controller.hpp','src/lifecycle.hpp','src/json.hpp','payload/Manage.ps1','payload/seed-domains.json','payload/ThirdPartyNotices.txt','payload/使用说明.txt','installer.nsi','build.ps1','BUILD.txt')
+Write-Archive (Join-Path $dist 'SteamDownloadBypass-Source-4.1.0.zip') $root $sourceEntries
 Copy-Item -LiteralPath (Join-Path $root 'payload\使用说明.txt') -Destination (Join-Path $dist '使用说明.txt') -Force
-$shared=@('SteamDownloadBypass-Setup-4.0.0-x64.exe','SteamDownloadBypass-Source-4.0.0.zip','使用说明.txt')
+$shared=@('SteamDownloadBypass-Setup-4.1.0-x64.exe','SteamDownloadBypass-Source-4.1.0.zip','使用说明.txt')
 $hashes=@($shared|ForEach-Object {((Get-FileHash -LiteralPath (Join-Path $dist $_) -Algorithm SHA256).Hash.ToLower()+'  '+$_)})
 [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'),($hashes -join "`r`n")+"`r`n",[Text.UTF8Encoding]::new($false))
-Write-Archive (Join-Path $dist 'SteamDownloadBypass-通用安装包-4.0.0.zip') $dist @($shared+@('SHA256SUMS.txt'))
-Get-Item -LiteralPath (Join-Path $root 'dist\SteamDownloadBypass-Setup-4.0.0-x64.exe')|Select-Object Name,Length
+Write-Archive (Join-Path $dist 'SteamDownloadBypass-通用安装包-4.1.0.zip') $dist @($shared+@('SHA256SUMS.txt'))
+Get-Item -LiteralPath (Join-Path $root 'dist\SteamDownloadBypass-Setup-4.1.0-x64.exe')|Select-Object Name,Length

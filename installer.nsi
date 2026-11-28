@@ -6,17 +6,17 @@
 !include "x64.nsh"
 !include "WinVer.nsh"
 Name "Steam 下载直连助手"
-OutFile "dist\SteamDownloadBypass-Setup-4.0.0-x64.exe"
+OutFile "dist\SteamDownloadBypass-Setup-4.1.0-x64.exe"
 InstallDir "$PROGRAMFILES64\Steam Download Bypass"
 InstallDirRegKey HKCU "Software\SteamDownloadBypass" "InstallRoot"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.0.0.0"
+VIProductVersion "4.1.0.0"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.0.0"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.1.0"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase
@@ -32,8 +32,17 @@ Var ResultFile
 Var OptionsFile
 Var InstalledOK
 Var FilesStaged
+Var UpgradeBackup
+Var UpgradeSwitch
+Var UpgradeRollbackAttempted
+Var UpgradeRollbackOK
+Var UpgradeLiveRestored
+Var UpgradeRestorationMessage
+Var FailureMessage
+Var FailureReported
 
 !define MUI_ABORTWARNING
+!define MUI_CUSTOMFUNCTION_ABORT OnInstallerUserAbort
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom PathsCreate PathsLeave
@@ -68,6 +77,82 @@ Function SaveOptions
   WriteINIStr $OptionsFile "Setup" "ClashBase" $ClashBase
   WriteINIStr $OptionsFile "Setup" "Core" $CoreFile
   WriteINIStr $OptionsFile "Setup" "Pipe" $PipeName
+  WriteINIStr $OptionsFile "Setup" "UpgradeBackup" $UpgradeBackup
+  StrCpy $UpgradeSwitch ""
+  ${If} $UpgradeBackup != ""
+    StrCpy $UpgradeSwitch '-UpgradeBackup "$UpgradeBackup"'
+  ${EndIf}
+FunctionEnd
+Function RestorePreviousInstallation
+  ${If} $InstalledOK == "1"
+  ${OrIf} $UpgradeBackup == ""
+  ${OrIf} $UpgradeRollbackAttempted == "1"
+    Return
+  ${EndIf}
+  StrCpy $UpgradeRollbackAttempted "1"
+  ; Always execute the extracted new manager: the installed manager and native
+  ; executable may already have been replaced or may be restored by this call.
+  SetOutPath "$PLUGINSDIR"
+  Call SaveOptions
+  Call EmptyResult
+  nsExec::ExecToStack /TIMEOUT=180000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action RollbackUpgrade -InstallRoot "$INSTDIR" -Options "$OptionsFile" -UpgradeBackup "$UpgradeBackup" -Result "$ResultFile"'
+  Pop $R0
+  Pop $R1
+  ReadINIStr $UpgradeRollbackOK $ResultFile "Result" "OK"
+  ReadINIStr $UpgradeLiveRestored $ResultFile "Result" "LiveRestored"
+  ReadINIStr $UpgradeRestorationMessage $ResultFile "Result" "Message"
+  ${If} $R0 != "0"
+    StrCpy $UpgradeRollbackOK "0"
+  ${EndIf}
+  ${If} $UpgradeRollbackOK == "1"
+    DetailPrint "旧版本的文件和启动任务已恢复。备份保留在：$UpgradeBackup"
+    ${If} $UpgradeLiveRestored != "1"
+      DetailPrint "mihomo 实时配置尚未验证恢复，请保留备份并检查 Clash 状态。"
+    ${EndIf}
+  ${Else}
+    DetailPrint "旧版本未能完整恢复。已保留现有文件和升级备份：$UpgradeBackup"
+    DetailPrint "$UpgradeRestorationMessage"
+  ${EndIf}
+FunctionEnd
+Function ReportInstallFailure
+  ${If} $FailureReported == "1"
+    Return
+  ${EndIf}
+  ${If} $FailureMessage == ""
+    StrCpy $FailureMessage "安装未完成。"
+  ${EndIf}
+  Call RestorePreviousInstallation
+  ${If} $UpgradeBackup != ""
+    ${If} $UpgradeRollbackOK == "1"
+      ${If} $UpgradeLiveRestored == "1"
+        StrCpy $FailureMessage "$FailureMessage$\r$\n$\r$\n已恢复旧版本的文件、配置和启动任务。"
+      ${Else}
+        StrCpy $FailureMessage "$FailureMessage$\r$\n$\r$\n旧版本的文件和启动任务已恢复；mihomo 实时配置尚未验证恢复，请检查 Clash 状态。"
+      ${EndIf}
+    ${Else}
+      StrCpy $FailureMessage "$FailureMessage$\r$\n$\r$\n旧版本未能完整恢复，现有文件已保留。$\r$\n$UpgradeRestorationMessage"
+    ${EndIf}
+    StrCpy $FailureMessage "$FailureMessage$\r$\n升级备份：$UpgradeBackup"
+  ${EndIf}
+  StrCpy $R3 $FailureMessage
+  !insertmacro WriteErrorToStderr
+  IfSilent +2
+    MessageBox MB_ICONSTOP "$R3"
+  SetErrorLevel 1
+  StrCpy $FailureReported "1"
+FunctionEnd
+Function OnInstallerUserAbort
+  ${If} $InstalledOK != "1"
+  ${AndIf} $UpgradeBackup != ""
+    StrCpy $FailureMessage "安装已取消。"
+    Call ReportInstallFailure
+  ${EndIf}
+FunctionEnd
+Function .onGUIEnd
+  ${If} $InstalledOK != "1"
+  ${AndIf} $UpgradeBackup != ""
+    Call ReportInstallFailure
+  ${EndIf}
 FunctionEnd
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -89,12 +174,21 @@ Function .onInit
   InitPluginsDir
   SetOutPath $PLUGINSDIR
   File /oname=Manage.ps1 "payload\Manage.ps1"
+  File /oname=SteamDownloadBypass.exe "payload\SteamDownloadBypass.exe"
   StrCpy $PowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   StrCpy $ResultFile "$PLUGINSDIR\result.ini"
   StrCpy $OptionsFile "$PLUGINSDIR\options.ini"
-  StrCpy $PipeName "verge-mihomo"
+  StrCpy $PipeName "auto"
   StrCpy $InstalledOK "0"
   StrCpy $FilesStaged "0"
+  StrCpy $UpgradeBackup ""
+  StrCpy $UpgradeSwitch ""
+  StrCpy $UpgradeRollbackAttempted "0"
+  StrCpy $UpgradeRollbackOK "0"
+  StrCpy $UpgradeLiveRestored "0"
+  StrCpy $UpgradeRestorationMessage ""
+  StrCpy $FailureMessage ""
+  StrCpy $FailureReported "0"
   Call EmptyResult
   nsExec::ExecToStack /TIMEOUT=30000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action Detect -InstallRoot "$INSTDIR" -Result "$ResultFile"'
   Pop $R0
@@ -210,44 +304,88 @@ Section "安装"
   ${If} $R0 != "0"
     Abort
   ${EndIf}
+  ; PrepareUpgrade creates a complete backup before any installed file is
+  ; overwritten and stops the old worker so its executable is not locked.
+  Call EmptyResult
+  nsExec::ExecToStack /TIMEOUT=180000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action PrepareUpgrade -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
+  Pop $R0
+  Pop $R1
+  ReadINIStr $UpgradeBackup $ResultFile "Result" "UpgradeBackup"
+  ReadINIStr $R2 $ResultFile "Result" "OK"
+  ReadINIStr $FailureMessage $ResultFile "Result" "Message"
+  Call SaveOptions
+  ${If} $R0 != "0"
+  ${OrIf} $R2 != "1"
+    ${If} $FailureMessage == ""
+      StrCpy $FailureMessage "无法准备升级备份，安装未继续。"
+    ${EndIf}
+    Call ReportInstallFailure
+    Abort
+  ${EndIf}
+  StrCpy $FailureMessage ""
+  ClearErrors
   SetOutPath $INSTDIR
   StrCpy $FilesStaged "1"
+  SetOverwrite on
   File "payload\SteamDownloadBypass.exe"
   File "payload\Manage.ps1"
   File "payload\seed-domains.json"
   File "payload\ThirdPartyNotices.txt"
   File "payload\使用说明.txt"
+  ; Retained with recovery data if installation rollback cannot finish.
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  ${If} ${Errors}
+    StrCpy $FailureMessage "程序文件未能完整写入，安装已停止。"
+    Call ReportInstallFailure
+    Abort
+  ${EndIf}
   Call EmptyResult
-  nsExec::ExecToStack /TIMEOUT=120000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
+  nsExec::ExecToStack /TIMEOUT=180000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" $UpgradeSwitch -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"
-  ${If} $R2 != "1"
-    ReadINIStr $R3 $ResultFile "Result" "Message"
-    !insertmacro WriteErrorToStderr
-    IfSilent +2
-      MessageBox MB_ICONSTOP "$R3"
-    SetErrorLevel 1
+  ${If} $R0 != "0"
+  ${OrIf} $R2 != "1"
+    ReadINIStr $FailureMessage $ResultFile "Result" "Message"
+    Call ReportInstallFailure
     Abort
   ${EndIf}
   ReadINIStr $DataRoot $ResultFile "Result" "DataRoot"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  ClearErrors
   WriteRegStr HKCU "Software\SteamDownloadBypass" "InstallRoot" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayName" "Steam 下载直连助手"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.1.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "NoRepair" 1
+  ${If} ${Errors}
+    StrCpy $FailureMessage "安装信息未能完整写入。"
+    Call ReportInstallFailure
+    Abort
+  ${EndIf}
   ${GetSize} "$INSTDIR" "/S=0K" $R0 $R1 $R2
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "EstimatedSize" $R0
   CreateDirectory "$SMPROGRAMS\Steam 下载直连助手"
   CreateShortcut "$SMPROGRAMS\Steam 下载直连助手\使用说明.lnk" "$INSTDIR\使用说明.txt"
   CreateShortcut "$SMPROGRAMS\Steam 下载直连助手\卸载.lnk" "$INSTDIR\Uninstall.exe"
+  ${If} ${Errors}
+    StrCpy $FailureMessage "安装信息或开始菜单入口未能完整写入。"
+    Call ReportInstallFailure
+    Abort
+  ${EndIf}
   StrCpy $InstalledOK "1"
+  SetErrorLevel 0
 SectionEnd
 Function .onInstFailed
+  ${If} $InstalledOK != "1"
+  ${AndIf} $UpgradeBackup != ""
+    ; Never use first-install cleanup on an existing installation, including a
+    ; partially prepared upgrade. The new manager owns restoration decisions.
+    Call ReportInstallFailure
+    Return
+  ${EndIf}
   ${If} $InstalledOK != "1"
   ${AndIf} $FilesStaged == "1"
     ReadINIStr $R8 $ResultFile "Result" "KeepFiles"
@@ -267,6 +405,7 @@ Function .onInstFailed
     Delete "$INSTDIR\ThirdPartyNotices.txt"
     Delete "$INSTDIR\使用说明.txt"
     Delete "$INSTDIR\installation.json"
+    Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
   ${EndIf}
 FunctionEnd

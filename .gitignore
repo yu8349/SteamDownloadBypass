@@ -1,14 +1,17 @@
-# Publish only the reviewed source, documents and release artifacts.
+# Track only reviewed source, documents and setup EXEs. Runtime data stays local.
 *
 !.gitignore
 !.gitattributes
 !README.md
 !CHANGELOG.md
+!TESTING.md
 !BUILD.txt
 !build.ps1
 !installer.nsi
 !src/
 !src/worker.cpp
+!src/controller.hpp
+!src/live_controller.hpp
 !src/lifecycle.hpp
 !src/json.hpp
 !payload/
@@ -18,7 +21,11 @@
 !payload/使用说明.txt
 !dist/
 !dist/SteamDownloadBypass-Setup-4.0.0-x64.exe
+!dist/SteamDownloadBypass-Setup-4.1.0-x64.exe
 !dist/SHA256SUMS.txt
+!dist/SHA256SUMS-4.0.0.txt
+!dist/SHA256SUMS-4.1.0.txt
 !dist/使用说明.txt
-# ZIP archives remain local distribution artifacts and are never tracked.
+!dist/使用说明-4.0.0.txt
+# Build-generated source/share ZIPs are never tracked, including future versions.
 *.zip
