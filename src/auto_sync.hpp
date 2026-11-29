@@ -8,7 +8,8 @@ static bool confirmed(const J& result,const std::string& token,const std::vector
     if(text(result,"syncToken")!=token)return false;
     for(auto key:{"synchronized","guiStatePreserved","verifiedFiles","verifiedCore"})if(!result.at(key).is_boolean()||!result.at(key).get<bool>())return false;
     auto monitor=result.at("monitor");
-    for(auto key:{"foregroundUnchanged","visibilityUnchanged","iconicStateUnchanged","windowExistenceUnchanged"})if(!monitor.at(key).is_boolean()||!monitor.at(key).get<bool>())return false;
+    if(!monitor.at("foregroundUnchanged").is_boolean())return false;
+    for(auto key:{"focusPreserved","noClashActivation","visibilityUnchanged","iconicStateUnchanged","windowExistenceUnchanged"})if(!monitor.at(key).is_boolean()||!monitor.at(key).get<bool>())return false;
     auto values=result.at("expectedCidrs");if(!values.is_array()||!std::all_of(values.begin(),values.end(),[](const J&value){return value.is_string();}))return false;
     return sdb_gui::canonicalSet(strings(values))==sdb_gui::canonicalSet(expected);
   }catch(...){return false;}
@@ -89,9 +90,12 @@ static void selfTest(){
   require(!p.ready(10000,true,true,true,false)&&!p.ready(40000,true,false,false,false)&&!p.ready(40000,true,false,true,true),"Busy, offline or stopping worker launched a GUI helper");
   p.failed(40000);require(!p.ready(50000,true,false,true,false)&&p.ready(101000,true,false,true,false),"Failed GUI synchronization ignored retry backoff");
   for(int i=0;i<10;i++)p.failed(200000);require(p.retryAt==500000,"GUI retry backoff was not bounded");
-  J monitor={{"foregroundUnchanged",true},{"visibilityUnchanged",true},{"iconicStateUnchanged",true},{"windowExistenceUnchanged",true}};
+  J monitor={{"foregroundUnchanged",true},{"focusPreserved",true},{"noClashActivation",true},{"visibilityUnchanged",true},{"iconicStateUnchanged",true},{"windowExistenceUnchanged",true}};
   J result={{"syncToken","token"},{"synchronized",true},{"guiStatePreserved",true},{"verifiedFiles",true},{"verifiedCore",true},{"monitor",monitor},{"expectedCidrs",a}};
   require(confirmed(result,"token",a)&&!confirmed(result,"old",a)&&!confirmed(result,"token",b),"Unmatched GUI transaction response was accepted");
   result["verifiedCore"]="true";require(!confirmed(result,"token",a),"A nonboolean GUI verification result was accepted");result["verifiedCore"]=true;result["monitor"].erase("iconicStateUnchanged");require(!confirmed(result,"token",a),"Missing minimized-state evidence was accepted");
+  result["monitor"]=monitor;result["monitor"]["foregroundUnchanged"]=false;require(confirmed(result,"token",a),"A user switching between other applications was treated as Clash activation");
+  for(auto key:{"focusPreserved","noClashActivation"}){auto missing=result;missing["monitor"].erase(key);require(!confirmed(missing,"token",a),"Missing Clash focus evidence was accepted");auto falseValue=result;falseValue["monitor"][key]=false;require(!confirmed(falseValue,"token",a),"Observed Clash activation was accepted");auto wrongType=result;wrongType["monitor"][key]="true";require(!confirmed(wrongType,"token",a),"Nonboolean Clash focus evidence was accepted");}
+  result["monitor"].erase("foregroundUnchanged");require(!confirmed(result,"token",a),"Missing raw foreground diagnostic was accepted");
 }
 }

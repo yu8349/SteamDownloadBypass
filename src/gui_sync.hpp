@@ -96,25 +96,74 @@ static std::vector<std::string>managedCommitExpected(const J&marker,const std::s
 static unsigned long long windowNumber(HWND window){return (unsigned long long)(uintptr_t)window;}
 static J windowState(HWND window){auto foreground=GetForegroundWindow();DWORD pid=0;GetWindowThreadProcessId(window,&pid);return {{"foregroundHwnd",windowNumber(foreground)},{"clashHwnd",windowNumber(window)},{"clashPid",pid},{"clashForeground",foreground==window},{"clashVisible",bool(IsWindowVisible(window))},{"clashIsIconic",bool(IsIconic(window))},{"clashExists",bool(IsWindow(window))}};}
 struct PreservedState {
-  bool foregroundUnchanged=true,visibilityUnchanged=true,iconicStateUnchanged=true,windowExistenceUnchanged=true;
-  bool accepted()const{return foregroundUnchanged&&visibilityUnchanged&&iconicStateUnchanged&&windowExistenceUnchanged;}
+  bool foregroundUnchanged=true,visibilityUnchanged=true,iconicStateUnchanged=true,windowExistenceUnchanged=true,focusPreserved=true;
+  bool accepted()const{return focusPreserved&&visibilityUnchanged&&iconicStateUnchanged&&windowExistenceUnchanged;}
+};
+struct FocusWindowIdentity {
+  unsigned long long window=0,rootOwner=0;
+  DWORD process=0;
+  std::vector<unsigned long long>owners;
+};
+static bool clashWindowFamily(const FocusWindowIdentity&candidate,unsigned long long mainWindow,DWORD mainProcess){
+  if(!candidate.window||!mainWindow)return false;
+  return candidate.window==mainWindow||(mainProcess&&candidate.process==mainProcess)||candidate.rootOwner==mainWindow||std::find(candidate.owners.begin(),candidate.owners.end(),mainWindow)!=candidate.owners.end();
+}
+static FocusWindowIdentity focusWindowIdentity(HWND candidate){
+  FocusWindowIdentity result;result.window=windowNumber(candidate);if(!candidate)return result;
+  GetWindowThreadProcessId(candidate,&result.process);result.rootOwner=windowNumber(GetAncestor(candidate,GA_ROOTOWNER));
+  for(auto owner=GetWindow(candidate,GW_OWNER);owner&&result.owners.size()<32;owner=GetWindow(owner,GW_OWNER)){
+    auto id=windowNumber(owner);if(std::find(result.owners.begin(),result.owners.end(),id)!=result.owners.end())break;result.owners.push_back(id);
+  }return result;
+}
+struct FocusTrace {
+  unsigned long long initial=0,previous=0,clash=0;
+  bool foregroundUnchanged=true,noClashActivation=true,previousWasClash=false;
+  FocusTrace(unsigned long long first,unsigned long long target):initial(first),previous(first),clash(target),previousWasClash(first==target){}
+  FocusTrace(unsigned long long first,unsigned long long target,bool initialFamily):initial(first),previous(first),clash(target),previousWasClash(initialFamily){}
+  void observe(unsigned long long current,bool currentFamily){if(current!=initial)foregroundUnchanged=false;if(currentFamily&&!previousWasClash)noClashActivation=false;previous=current;previousWasClash=currentFamily;}
+  void observe(unsigned long long current){observe(current,current==clash);}
 };
 class StateMonitor {
   HWND window,foreground;bool visible,iconic,exists;DWORD pid=0;
-  std::atomic<bool> running{true},foregroundChanged{false},visibilityChanged{false},iconicChanged{false},existenceChanged{false};
+  std::atomic<bool> running{true},foregroundChanged{false},clashActivated{false},visibilityChanged{false},iconicChanged{false},existenceChanged{false};
+  std::mutex sampleMutex;FocusTrace focus;
   std::atomic<unsigned long> samples{0};std::thread sampler;J before;
 public:
-  explicit StateMonitor(HWND w):window(w),foreground(GetForegroundWindow()),visible(IsWindowVisible(w)!=FALSE),iconic(IsIconic(w)!=FALSE),exists(IsWindow(w)!=FALSE),before(windowState(w)){
-    GetWindowThreadProcessId(window,&pid);sampler=std::thread([this]{while(running){sample();Sleep(20);}});
+  explicit StateMonitor(HWND w):window(w),foreground(GetForegroundWindow()),visible(IsWindowVisible(w)!=FALSE),iconic(IsIconic(w)!=FALSE),exists(IsWindow(w)!=FALSE),focus(windowNumber(foreground),windowNumber(w)),before(windowState(w)){
+    GetWindowThreadProcessId(window,&pid);focus=FocusTrace(windowNumber(foreground),windowNumber(window),clashWindowFamily(focusWindowIdentity(foreground),windowNumber(window),pid));sampler=std::thread([this]{while(running){sample();Sleep(20);}});
   }
-  void sample(){DWORD currentPid=0;GetWindowThreadProcessId(window,&currentPid);if(GetForegroundWindow()!=foreground)foregroundChanged=true;if((IsWindowVisible(window)!=FALSE)!=visible)visibilityChanged=true;if((IsIconic(window)!=FALSE)!=iconic)iconicChanged=true;if((IsWindow(window)!=FALSE)!=exists||currentPid!=pid)existenceChanged=true;samples++;}
+  void sample(){std::lock_guard<std::mutex>lock(sampleMutex);DWORD currentPid=0;GetWindowThreadProcessId(window,&currentPid);auto currentForeground=GetForegroundWindow();focus.observe(windowNumber(currentForeground),clashWindowFamily(focusWindowIdentity(currentForeground),windowNumber(window),pid));if(!focus.foregroundUnchanged)foregroundChanged=true;if(!focus.noClashActivation)clashActivated=true;if((IsWindowVisible(window)!=FALSE)!=visible)visibilityChanged=true;if((IsIconic(window)!=FALSE)!=iconic)iconicChanged=true;if((IsWindow(window)!=FALSE)!=exists||currentPid!=pid)existenceChanged=true;samples++;}
   void stop(){running=false;if(sampler.joinable())sampler.join();sample();}
-  PreservedState facts(){sample();return {!foregroundChanged.load(),!visibilityChanged.load(),!iconicChanged.load(),!existenceChanged.load()};}
-  void guard(){if(!facts().accepted())throw std::runtime_error("Clash UI synchronization: foreground or window state changed; synchronization is not confirmed");}
-  J report(){auto state=facts();return {{"foregroundUnchanged",state.foregroundUnchanged},{"visibilityUnchanged",state.visibilityUnchanged},{"iconicStateUnchanged",state.iconicStateUnchanged},{"windowExistenceUnchanged",state.windowExistenceUnchanged},{"guiStatePreserved",state.accepted()},{"sampleIntervalMs",20},{"samples",samples.load()},{"before",before},{"after",windowState(window)}};}
+  PreservedState facts(){sample();return {!foregroundChanged.load(),!visibilityChanged.load(),!iconicChanged.load(),!existenceChanged.load(),!clashActivated.load()};}
+  void guard(){if(!facts().accepted())throw std::runtime_error("Clash UI synchronization: Clash became the foreground window or its window state changed; synchronization is not confirmed");}
+  J report(){auto state=facts();return {{"foregroundUnchanged",state.foregroundUnchanged},{"focusPreserved",state.focusPreserved},{"noClashActivation",state.focusPreserved},{"visibilityUnchanged",state.visibilityUnchanged},{"iconicStateUnchanged",state.iconicStateUnchanged},{"windowExistenceUnchanged",state.windowExistenceUnchanged},{"guiStatePreserved",state.accepted()},{"sampleIntervalMs",20},{"samples",samples.load()},{"before",before},{"after",windowState(window)}};}
   ~StateMonitor(){stop();}
 };
 static int selectRootKind(size_t renderers,size_t fallbacks){if(renderers==1)return 1;if(renderers>1)return 0;return fallbacks==1?2:0;}
+struct ActionCandidate {
+  bool legacySupported=false,enabled=false;
+  DWORD legacyState=0;
+  bool offscreen=false;
+};
+static bool candidateEligible(const ActionCandidate&c,bool action){
+  if(c.legacyState&STATE_SYSTEM_INVISIBLE)return false;
+  return !action||(c.legacySupported&&c.enabled&&!(c.legacyState&STATE_SYSTEM_UNAVAILABLE));
+}
+// A hidden/minimized top-level window can mark its only real control offscreen.
+// Preserve that case. With duplicate retained-page controls, however, accept
+// only a unique in-viewport candidate; never pick the first ambiguous match.
+static int selectControlCandidate(const std::vector<ActionCandidate>&candidates,bool action){
+  int only=-1,viewport=-1;size_t eligible=0,inViewport=0;
+  for(size_t i=0;i<candidates.size();++i)if(candidateEligible(candidates[i],action)){
+    only=(int)i;eligible++;
+    if(!candidates[i].offscreen&&!(candidates[i].legacyState&STATE_SYSTEM_OFFSCREEN)){viewport=(int)i;inViewport++;}
+  }
+  if(eligible==1)return only;
+  return eligible>1&&inViewport==1?viewport:-1;
+}
+static int selectActionCandidate(const std::vector<ActionCandidate>&candidates){return selectControlCandidate(candidates,true);}
+static int selectPresenceCandidate(const std::vector<ActionCandidate>&candidates){return selectControlCandidate(candidates,false);}
+static bool settingsPageConfirmed(const std::vector<ActionCandidate>&headings,bool tunControl){return selectPresenceCandidate(headings)>=0&&tunControl;}
 static bool sameLiteral(const std::string&before,const std::string&after){return before==after;}
 // The ValuePattern setter activated the hidden main window during a live
 // same-value test. A missing Legacy setter must fail, never fall back to it.
@@ -184,15 +233,48 @@ class Editor {
     Com<IUIAutomationElementArray>all;hr(scope->FindAll(TreeScope_Descendants,condition.p,all.out()),"cannot enumerate controls");int count=0;hr(all->get_Length(&count),"cannot count controls");if(count>10000)throw std::runtime_error("Clash UI synchronization: too many controls");
     std::vector<Com<IUIAutomationElement>>out;for(int i=0;i<count;i++){Com<IUIAutomationElement>e;hr(all->GetElement(i,e.out()),"cannot access control");if(label.empty()||normName(name(e.p))==normName(label))out.push_back(std::move(e));}return out;
   }
-  Com<IUIAutomationElement>button(const std::wstring&label,IUIAutomationElement*scope=nullptr){auto all=find(scope?scope:root.p,UIA_ButtonControlTypeId,label);std::vector<Com<IUIAutomationElement>>active;for(auto&e:all)if(!inactive(e.p))active.push_back(std::move(e));if(active.size()!=1)throw std::runtime_error("Clash UI synchronization: required button missing or ambiguous");return std::move(active[0]);}
-  bool hasButton(const std::wstring&label,IUIAutomationElement*scope=nullptr){try{return find(scope?scope:root.p,UIA_ButtonControlTypeId,label).size()==1;}catch(...){return false;}}
-  bool visibleButton(const std::wstring&label,IUIAutomationElement*scope){auto all=find(scope,UIA_ButtonControlTypeId,label);size_t count=0;for(auto&e:all)if(!inactive(e.p))count++;return count==1;}
+  ActionCandidate candidateFacts(IUIAutomationElement*element){
+    ActionCandidate result;BOOL enabled=FALSE,offscreen=FALSE;
+    hr(element->get_CurrentIsEnabled(&enabled),"cannot inspect candidate enabled state");
+    hr(element->get_CurrentIsOffscreen(&offscreen),"cannot inspect candidate viewport state");
+    result.enabled=enabled!=FALSE;result.offscreen=offscreen!=FALSE;
+    Com<IUIAutomationLegacyIAccessiblePattern>legacy;auto status=element->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId,IID_IUIAutomationLegacyIAccessiblePattern,(void**)legacy.out());
+    if(status==UIA_E_NOTSUPPORTED)return result;
+    hr(status,"cannot inspect candidate background action");
+    if(!legacy)throw std::runtime_error("Clash UI synchronization: candidate accessibility pattern is unavailable");
+    result.legacySupported=true;hr(legacy->get_CurrentState(&result.legacyState),"cannot read candidate accessibility state");return result;
+  }
+  J candidateSummary(const std::vector<ActionCandidate>&facts,int selected){
+    J states=J::array();size_t actionable=0,present=0,viewport=0;
+    for(auto&c:facts){if(candidateEligible(c,true))actionable++;if(candidateEligible(c,false)){present++;if(!c.offscreen&&!(c.legacyState&STATE_SYSTEM_OFFSCREEN))viewport++;}if(states.size()<8)states.push_back({{"legacy",c.legacySupported},{"enabled",c.enabled},{"state",c.legacyState},{"offscreen",c.offscreen}});}
+    return {{"matches",facts.size()},{"actionable",actionable},{"present",present},{"inViewport",viewport},{"selected",selected},{"sample",states}};
+  }
+  Com<IUIAutomationElement>resolveButton(const std::wstring&label,IUIAutomationElement*scope,bool required,J*diagnostic=nullptr){
+    auto all=find(scope?scope:root.p,UIA_ButtonControlTypeId,label);std::vector<ActionCandidate>facts;for(auto&e:all)facts.push_back(candidateFacts(e.p));
+    auto selected=selectActionCandidate(facts);auto details=candidateSummary(facts,selected);if(diagnostic)*diagnostic=details;
+    if(selected<0){if(required)throw std::runtime_error("Clash UI synchronization: required button missing, unavailable or ambiguous: "+utf8(label)+"; candidates="+details.dump());return {};}
+    return std::move(all[(size_t)selected]);
+  }
+  Com<IUIAutomationElement>button(const std::wstring&label,IUIAutomationElement*scope=nullptr){return resolveButton(label,scope,true);}
+  bool hasButton(const std::wstring&label,IUIAutomationElement*scope=nullptr){try{return bool(resolveButton(label,scope,false));}catch(...){return false;}}
+  bool visibleButton(const std::wstring&label,IUIAutomationElement*scope){
+    auto all=find(scope,UIA_ButtonControlTypeId,label);std::vector<ActionCandidate>facts;for(auto&e:all)facts.push_back(candidateFacts(e.p));
+    auto selected=selectPresenceCandidate(facts);if(selected>=0)return true;
+    if(std::any_of(facts.begin(),facts.end(),[](const ActionCandidate&c){return candidateEligible(c,false);}))throw std::runtime_error("Clash UI synchronization: dialog anchor is ambiguous: "+utf8(label));
+    return false;
+  }
+  std::vector<int>settingsPageIdentity(){
+    auto headings=find(root.p,UIA_TextControlTypeId,L"设置");std::vector<ActionCandidate>facts;for(auto&e:headings)facts.push_back(candidateFacts(e.p));auto heading=selectPresenceCandidate(facts);
+    auto gear=resolveButton(L"TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理",root.p,false);
+    if(!settingsPageConfirmed(facts,bool(gear))){lastObservation="Settings page not confirmed: unique static-text heading="+std::to_string(heading)+", TUN control="+std::to_string(bool(gear));return {};}
+    auto identity=runtimeId(headings[(size_t)heading].p),gearId=runtimeId(gear.p);identity.push_back(-1);identity.insert(identity.end(),gearId.begin(),gearId.end());return identity;
+  }
   void selectRenderer(){
     struct Children{std::vector<HWND>handles;bool truncated=false;}children;
     EnumChildWindows(window,[](HWND child,LPARAM context)->BOOL{auto&found=*(Children*)context;if(found.handles.size()>=32){found.truncated=true;return FALSE;}found.handles.push_back(child);return TRUE;},(LPARAM)&children);
-    if(children.truncated)throw std::runtime_error("Clash UI synchronization: renderer enumeration is ambiguous");std::vector<HWND>renderers,fallbacks;
-    for(auto child:children.handles){if(GetTickCount64()>=deadline)throw std::runtime_error("Clash UI synchronization: renderer discovery timed out");if(!IsChild(window,child))continue;wchar_t cls[256]{};GetClassNameW(child,cls,256);bool renderer=std::wstring(cls)==L"Chrome_RenderWidgetHostHWND",fallback=std::wstring(cls)==L"Chrome_WidgetWin_1";if(!renderer&&!fallback)continue;try{Com<IUIAutomationElement>scope;hr(automation->ElementFromHandle(child,scope.out()),"cannot inspect candidate renderer");auto settings=find(scope.p,UIA_ButtonControlTypeId,L"设置");if(settings.size()==1&&legacyAvailable(settings[0].p)){if(renderer)renderers.push_back(child);else fallbacks.push_back(child);}}catch(...) {}}
-    auto kind=selectRootKind(renderers.size(),fallbacks.size());if(!kind)throw std::runtime_error("Clash UI synchronization: a unique supported renderer is unavailable; lightweight or unsupported interfaces cannot be synchronized");accessWindow=kind==1?renderers[0]:fallbacks[0];GetWindowThreadProcessId(accessWindow,&accessPid);wchar_t cls[256]{};GetClassNameW(accessWindow,cls,256);accessClass=cls;
+    if(children.truncated)throw std::runtime_error("Clash UI synchronization: renderer enumeration is ambiguous");std::vector<HWND>renderers,fallbacks;J inspected=J::array();bool uncertain=false;
+    for(auto child:children.handles){if(GetTickCount64()>=deadline)throw std::runtime_error("Clash UI synchronization: renderer discovery timed out");if(!IsChild(window,child))continue;wchar_t cls[256]{};GetClassNameW(child,cls,256);bool renderer=std::wstring(cls)==L"Chrome_RenderWidgetHostHWND",fallback=std::wstring(cls)==L"Chrome_WidgetWin_1";if(!renderer&&!fallback)continue;J candidate={{"class",utf8(cls)}};try{Com<IUIAutomationElement>scope;hr(automation->ElementFromHandle(child,scope.out()),"cannot inspect candidate renderer");auto settings=resolveButton(L"设置",scope.p,false,&candidate["settings"]);if(settings){if(renderer)renderers.push_back(child);else fallbacks.push_back(child);}else if(number(candidate["settings"],"matches")>0){uncertain=true;candidate["unconfirmedNavigation"]=true;}}catch(const std::exception&e){uncertain=true;candidate["error"]=e.what();}inspected.push_back(candidate);}
+    auto kind=uncertain?0:selectRootKind(renderers.size(),fallbacks.size());if(!kind)throw std::runtime_error("Clash UI synchronization: a unique supported renderer is unavailable; candidate navigation="+inspected.dump());accessWindow=kind==1?renderers[0]:fallbacks[0];GetWindowThreadProcessId(accessWindow,&accessPid);wchar_t cls[256]{};GetClassNameW(accessWindow,cls,256);accessClass=cls;
   }
   void invoke(IUIAutomationElement*e,bool cleanup=false){
     if(GetTickCount64()>=deadline)throw std::runtime_error("Clash UI synchronization: total GUI synchronization budget exhausted before an action");
@@ -216,14 +298,14 @@ class Editor {
     // the editor's scope merely because it also contains the modal.
     auto titles=find(root.p,UIA_TextControlTypeId,L"虚拟网卡模式");Com<IUIAutomationTreeWalker>walker;hr(automation->get_ControlViewWalker(walker.out()),"cannot locate TUN dialog");std::vector<Com<IUIAutomationElement>>candidates;ModalFacts facts;
     for(auto&title:titles){bool partialTitle=false,foundTitle=false;Com<IUIAutomationElement>node=std::move(title);for(int i=0;i<10;i++){
-      Com<IUIAutomationElement>parent;hr(walker->GetParentElement(node.p,parent.out()),"cannot locate TUN dialog parent");if(!parent)break;node=std::move(parent);BOOL isRoot=FALSE;hr(automation->CompareElements(node.p,root.p,&isRoot),"cannot check dialog scope");if(isRoot||hasButton(L"设置",node.p))break;
+      Com<IUIAutomationElement>parent;hr(walker->GetParentElement(node.p,parent.out()),"cannot locate TUN dialog parent");if(!parent)break;node=std::move(parent);BOOL isRoot=FALSE;hr(automation->CompareElements(node.p,root.p,&isRoot),"cannot check dialog scope");if(isRoot||!find(node.p,UIA_ButtonControlTypeId,L"设置").empty())break;
       auto exclude=visibleButton(L"排除自定义网段",node.p),save=visibleButton(L"保存",node.p),cancel=visibleButton(L"取消",node.p);
       if(exclude&&save&&cancel){bool duplicate=false;for(auto&candidate:candidates){BOOL same=FALSE;hr(automation->CompareElements(node.p,candidate.p,&same),"cannot compare dialog scopes");if(same)duplicate=true;}if(!duplicate)candidates.push_back(std::move(node));foundTitle=true;break;}
       // A partial tree or transition is not evidence that a dialog has closed.
       if(exclude||save||cancel)partialTitle=true;
     }if(partialTitle&&!foundTitle)facts.incompleteScope=true;}
     facts.visibleScopes=(int)candidates.size();
-    facts.recognizedBackground=visibleButton(L"设置",root.p)&&find(root.p,UIA_ButtonControlTypeId,L"TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理").size()==1;
+    facts.recognizedBackground=visibleButton(L"设置",root.p)&&!settingsPageIdentity().empty();
     auto windows=find(root.p,UIA_WindowControlTypeId);for(auto&e:windows)if(!inactive(e.p))facts.otherVisibleDialog=true;
     result.state=classifyModal(facts);
     if(result.state==ModalState::Open){result.element=std::move(candidates[0]);result.runtimeId=runtimeId(result.element.p);result.detail="one active scoped TUN dialog in verified renderer";}
@@ -272,9 +354,28 @@ public:
   std::string describe(const std::string&message)const{return message+"; stage="+stage+"; stageElapsedMs="+std::to_string(GetTickCount64()-stageStarted)+"; totalElapsedMs="+std::to_string(GetTickCount64()-started)+"; saveInvoked="+(saveState.invoked?"true":"false")+"; savePending="+(saveState.pending?"true":"false")+"; lastObservation="+lastObservation;}
   J stateReport(bool finish=true){if(finish)monitor->stop();auto result=monitor->report();result["accessRootClass"]=utf8(accessClass);result["accessRootHwnd"]=windowNumber(accessWindow);result["method"]="official-tun-editor-legacy-save";result["events"]=events;result["saveInvoked"]=saveState.invoked;result["savePending"]=saveState.pending;return result;}
   void requireState(){monitor->guard();}
+#ifdef SDB_GUI_DIAGNOSTICS
+  // Private test builds can select an existing main navigation page while
+  // retaining exactly the same action resolution and focus guards. This is
+  // not compiled into the distributed program or exposed as a public CLI.
+  void diagnosticNavigate(const std::wstring&label){
+    static const std::set<std::wstring>allowed{L"首页",L"代理",L"订阅",L"连接",L"规则",L"日志",L"测试",L"设置"};
+    if(!allowed.count(label)||opened)throw std::runtime_error("Clash UI synchronization: unsupported diagnostic navigation or an owned editor is still open");
+    setStage("diagnostic-main-navigation");refreshRoot();auto navigation=button(label);invoke(navigation.p);std::vector<int>previousPage;
+    wait([&]{try{refreshRoot();auto headings=find(root.p,UIA_TextControlTypeId,label);std::vector<ActionCandidate>facts;for(auto&e:headings)facts.push_back(candidateFacts(e.p));auto selected=selectPresenceCandidate(facts);if(selected<0){previousPage.clear();return false;}auto current=runtimeId(headings[(size_t)selected].p);auto stable=current==previousPage;previousPage=std::move(current);return stable;}catch(...){previousPage.clear();throw;}},"diagnostic destination page was not confirmed");
+  }
+  J diagnosticPage(){
+    refreshRoot();J labels=J::array();for(auto&label:{L"设置",L"Clash设置",L"外部控制",L"网页界面",L"端口设置",L"TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理"})for(auto type:{UIA_TextControlTypeId,UIA_ButtonControlTypeId}){
+      auto all=find(root.p,type,label);J candidates=J::array();for(auto&e:all){auto facts=candidateFacts(e.p);Com<IUIAutomationLegacyIAccessiblePattern>legacy;DWORD role=0;if(facts.legacySupported){hr(e->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId,IID_IUIAutomationLegacyIAccessiblePattern,(void**)legacy.out()),"cannot inspect diagnostic role");hr(legacy->get_CurrentRole(&role),"cannot read diagnostic role");}candidates.push_back({{"runtimeId",runtimeId(e.p)},{"legacy",facts.legacySupported},{"role",role},{"state",facts.legacyState},{"enabled",facts.enabled},{"offscreen",facts.offscreen}});}labels.push_back({{"label",utf8(label)},{"controlType",type},{"count",all.size()},{"candidates",candidates}});
+    }auto identity=settingsPageIdentity();monitor->guard();return {{"settingsPageConfirmed",!identity.empty()},{"settingsPageIdentity",identity},{"labels",labels},{"lastObservation",lastObservation}};
+  }
+#endif
   void open(){
     openedId.clear();setStage("opening-settings");refreshRoot();
-    if(!hasButton(L"TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理")){auto settings=button(L"设置");invoke(settings.p);wait([&]{refreshRoot();return hasButton(L"TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理");},"settings did not open");}
+    // Cached off-page controls may still be exposed by WebView2. Navigate via
+    // the resolved main Settings action before trusting the TUN control.
+    auto settings=button(L"设置");invoke(settings.p);std::vector<int>previousPage;
+    wait([&]{try{refreshRoot();auto current=settingsPageIdentity();if(current.empty()){previousPage.clear();return false;}auto stable=current==previousPage;previousPage=std::move(current);return stable;}catch(...){previousPage.clear();throw;}},"settings page did not become identifiable and stable");
     setStage("opening-tun-editor");auto gear=button(L"TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理");invoke(gear.p);opened=true;wait([&]{auto observed=observeDialog();if(observed.state!=ModalState::Open)return false;openedId=observed.runtimeId;return true;},"TUN editor did not open");auto d=dialog();auto toggle=button(L"排除自定义网段",d.p);invoke(toggle.p);setStage("opening-bulk-editor");wait([&]{auto d=dialog();auto field=exclusionField(d.p);return bool(field);},"bulk exclusion editor did not open");
   }
   std::string readRaw(){auto d=dialog();auto field=exclusionField(d.p);auto raw=value(field.p);std::vector<std::string>parsed;if(!parse(raw,parsed))throw std::runtime_error("Clash UI synchronization: malformed GUI exclusion list");return raw;}
@@ -413,7 +514,27 @@ static void guiProjectionTest(){
   for(int completedAt:{8000,13000}){sdb_gui::SaveState state;state.requested();bool completed=false;for(ULONGLONG elapsed=0;elapsed<=sdb_gui::SAVE_COMPLETION_MS;elapsed+=100){auto observed=elapsed>=(ULONGLONG)completedAt?sdb_gui::ModalState::Closed:sdb_gui::ModalState::Open;if(state.observe(observed)){completed=true;break;}}require(completed&&state.mayCancel(),"A slow successful Save was rejected by the extended completion budget");}
   sdb_gui::SaveState uncertain;uncertain.requested();for(ULONGLONG elapsed=0;elapsed<=sdb_gui::SAVE_COMPLETION_MS;elapsed+=100)require(!uncertain.observe(sdb_gui::ModalState::Unknown),"Unknown UIA state confirmed Save");require(!uncertain.mayCancel(),"Unconfirmed asynchronous Save allowed destructor cancellation");
   require(sdb_gui::selectRootKind(1,1)==1&&sdb_gui::selectRootKind(0,1)==2&&sdb_gui::selectRootKind(2,1)==0&&sdb_gui::selectRootKind(0,2)==0&&sdb_gui::selectRootKind(0,0)==0,"Renderer root choice accepted missing or ambiguous roots");
-  sdb_gui::PreservedState preserved;require(preserved.accepted(),"Unchanged window state was rejected");preserved.foregroundUnchanged=false;require(!preserved.accepted(),"Foreground change was accepted");preserved.foregroundUnchanged=true;preserved.visibilityUnchanged=false;require(!preserved.accepted(),"Window display change was accepted");preserved.visibilityUnchanged=true;preserved.iconicStateUnchanged=false;require(!preserved.accepted(),"Minimized state change was accepted");preserved.iconicStateUnchanged=true;preserved.windowExistenceUnchanged=false;require(!preserved.accepted(),"Replaced window was accepted");
+  sdb_gui::PreservedState preserved;require(preserved.accepted(),"Unchanged window state was rejected");preserved.foregroundUnchanged=false;require(preserved.accepted(),"Switching between unrelated apps was treated as Clash activation");preserved.focusPreserved=false;require(!preserved.accepted(),"Clash activation was accepted");preserved.focusPreserved=true;preserved.visibilityUnchanged=false;require(!preserved.accepted(),"Window display change was accepted");preserved.visibilityUnchanged=true;preserved.iconicStateUnchanged=false;require(!preserved.accepted(),"Minimized state change was accepted");preserved.iconicStateUnchanged=true;preserved.windowExistenceUnchanged=false;require(!preserved.accepted(),"Replaced window was accepted");
+  using Action=sdb_gui::ActionCandidate;const Action normal{true,true,STATE_SYSTEM_FOCUSABLE,false},retained{true,true,STATE_SYSTEM_FOCUSABLE|STATE_SYSTEM_OFFSCREEN,true};
+  require(sdb_gui::selectActionCandidate({normal,retained})==0&&sdb_gui::selectActionCandidate({retained,normal})==1,"Retained off-page Settings shadowed the real navigation action");
+  require(sdb_gui::selectActionCandidate({retained})==0&&sdb_gui::selectActionCandidate({Action{true,true,0,true}})==0,"A unique minimized-window action was discarded only for being offscreen");
+  require(sdb_gui::selectActionCandidate({normal,normal})==-1&&sdb_gui::selectActionCandidate({retained,retained})==-1,"Ambiguous active or wholly offscreen actions were accepted");
+  require(sdb_gui::selectActionCandidate({normal,Action{true,true,STATE_SYSTEM_OFFSCREEN,false}})==0&&sdb_gui::selectActionCandidate({Action{true,true,0,true},normal})==1,"Conflicting UIA/MSAA viewport flags were ignored");
+  require(sdb_gui::selectActionCandidate({Action{true,true,STATE_SYSTEM_INVISIBLE,false},normal})==1&&sdb_gui::selectActionCandidate({Action{true,true,STATE_SYSTEM_UNAVAILABLE,false},normal})==1,"Invisible or unavailable retained actions remained eligible");
+  require(sdb_gui::selectActionCandidate({Action{false,true,0,false},Action{true,false,0,false}})==-1,"Unsupported or disabled actions were accepted");
+  require(sdb_gui::selectPresenceCandidate({Action{false,false,0,false}})==0&&sdb_gui::selectPresenceCandidate({Action{true,false,STATE_SYSTEM_UNAVAILABLE,false}})==0,"Disabled or unsupported modal anchors were mistaken for absent dialogs");
+  require(sdb_gui::selectPresenceCandidate({normal,retained})==0&&sdb_gui::selectPresenceCandidate({retained,retained})==-1&&sdb_gui::selectPresenceCandidate({Action{true,true,STATE_SYSTEM_INVISIBLE,false}})==-1,"Dialog presence resolution accepted ambiguity or invisible controls");
+  require(!sdb_gui::settingsPageConfirmed({},true)&&!sdb_gui::settingsPageConfirmed({normal},false),"Shared home-page TUN controls or a heading without its TUN control proved Settings navigation");
+  require(sdb_gui::settingsPageConfirmed({retained},true)&&!sdb_gui::settingsPageConfirmed({normal,normal},true)&&!sdb_gui::settingsPageConfirmed({Action{true,true,STATE_SYSTEM_INVISIBLE,false}},true),"Settings page evidence rejected a unique minimized heading or accepted ambiguous/invisible content");
+  sdb_gui::FocusTrace otherApps(101,900);otherApps.observe(102);otherApps.observe(103);otherApps.observe(101);require(!otherApps.foregroundUnchanged&&otherApps.noClashActivation,"Unrelated app switching was treated as Clash activation");
+  otherApps.observe(900);otherApps.observe(101);require(!otherApps.noClashActivation,"Brief Clash activation was forgotten after focus moved away");
+  sdb_gui::FocusTrace initiallyClash(900,900);initiallyClash.observe(900);initiallyClash.observe(101);require(initiallyClash.noClashActivation&&!initiallyClash.foregroundUnchanged,"Leaving an initially focused Clash window was rejected");initiallyClash.observe(900);require(!initiallyClash.noClashActivation,"Clash reacquisition after the user switched away was accepted");
+  require(sdb_gui::clashWindowFamily({900,900,40,{}},900,40)&&sdb_gui::clashWindowFamily({901,901,40,{}},900,40),"The main or same-process Clash window was not classified as Clash");
+  require(sdb_gui::clashWindowFamily({902,900,50,{}},900,40)&&sdb_gui::clashWindowFamily({903,904,51,{904,900}},900,40),"Root-owned or owner-chain Clash popup activation escaped classification");
+  require(!sdb_gui::clashWindowFamily({101,101,60,{}},900,40)&&!sdb_gui::clashWindowFamily({102,102,0,{}},900,0)&&!sdb_gui::clashWindowFamily({0,900,40,{}},900,40),"An unrelated, unidentified or null foreground window was classified as Clash");
+  sdb_gui::FocusTrace popupFocus(101,900);popupFocus.observe(902,sdb_gui::clashWindowFamily({902,900,50,{}},900,40));popupFocus.observe(101,false);require(!popupFocus.noClashActivation&&!popupFocus.foregroundUnchanged,"An owned popup's temporary focus gain was forgotten");
+  sdb_gui::FocusTrace unrelatedFocus(101,900);unrelatedFocus.observe(102,sdb_gui::clashWindowFamily({102,102,60,{}},900,40));unrelatedFocus.observe(103,false);require(unrelatedFocus.noClashActivation&&!unrelatedFocus.foregroundUnchanged,"Switching between unrelated processes was treated as Clash activation");
+  sdb_gui::FocusTrace initiallyPopup(902,900,true);initiallyPopup.observe(101,false);require(initiallyPopup.noClashActivation,"Leaving an initially focused Clash popup was rejected");initiallyPopup.observe(901,true);require(!initiallyPopup.noClashActivation,"Returning to any Clash family window was accepted after focus left it");
   require(sdb_gui::sameLiteral("1.1.1.1/32, 1.1.1.1/32","1.1.1.1/32, 1.1.1.1/32")&&!sdb_gui::sameLiteral("1.1.1.1/32, 1.1.1.1/32","1.1.1.1/32"),"Same-value diagnostic lost literal spacing or duplicates");
   auto refused=verifyBackgroundSave({{"base","unused"},{"managedCidrs",{"8.8.8.8/32"}}});auto badFlag=verifyBackgroundSave({{"base","unused"},{"requireHidden","true"}});require(!refused.at("passed").get<bool>()&&!badFlag.at("passed").get<bool>(),"Same-value verification accepted a replacement list or nonboolean state requirement");
   require(sdb_gui::chooseTextSetter(true,false)==UIA_LegacyIAccessiblePatternId&&sdb_gui::chooseTextSetter(true,true)==UIA_LegacyIAccessiblePatternId&&sdb_gui::chooseTextSetter(false,true)==0&&sdb_gui::chooseTextSetter(false,false)==0,"Text editing fell back to the focus-stealing ValuePattern setter");

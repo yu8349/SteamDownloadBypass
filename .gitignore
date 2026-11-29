@@ -26,11 +26,13 @@
 !dist/SteamDownloadBypass-Setup-4.0.1-r2-x64.exe
 !dist/SteamDownloadBypass-Setup-4.0.2-x64.exe
 !dist/SteamDownloadBypass-Setup-4.0.3-x64.exe
+!dist/SteamDownloadBypass-Setup-4.0.3-r2-x64.exe
 !dist/SHA256SUMS-4.0.0.txt
 !dist/SHA256SUMS-4.0.1.txt
 !dist/SHA256SUMS-4.0.1-r2.txt
 !dist/SHA256SUMS-4.0.2.txt
 !dist/SHA256SUMS-4.0.3.txt
+!dist/SHA256SUMS-4.0.3-r2.txt
 !dist/SHA256SUMS.txt
 !dist/使用说明.txt
 !dist/使用说明-4.0.0.txt
@@ -38,5 +40,6 @@
 !dist/使用说明-4.0.1-r2.txt
 !dist/使用说明-4.0.2.txt
 !dist/使用说明-4.0.3.txt
+!dist/使用说明-4.0.3-r2.txt
 # ZIP archives remain local distribution artifacts and are never tracked.
 *.zip

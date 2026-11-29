@@ -103,7 +103,7 @@ function Read-WorkerControl($record){
 function Stop-ElapsedMilliseconds([long]$started){return [math]::Floor(1000.0*([Diagnostics.Stopwatch]::GetTimestamp()-$started)/[Diagnostics.Stopwatch]::Frequency)}
 function Wait-StopPoll {Start-Sleep -Milliseconds 200}
 function Stop-OwnedTask($record,[switch]$Disable){
-  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.1-r4','4.0.2','4.0.3')){throw '此管理器不支持该安装版本的停止协议，未修改任务或配置。'}
+  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.1-r4','4.0.2','4.0.3','4.0.3-r2')){throw '此管理器不支持该安装版本的停止协议，未修改任务或配置。'}
   $task=Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue
   if($task -and (@($task.Actions).Count -ne 1 -or (Full $task.Actions[0].Execute) -ne (Full $record.executable) -or $task.Actions[0].Arguments -ne ('--dir "'+$record.dataRoot+'"'))){throw '同名计划任务属于其他程序，已停止操作。'}
   if($task -and $Disable){Disable-ScheduledTask -TaskName $record.taskName -ErrorAction Stop|Out-Null}
@@ -160,13 +160,14 @@ function Start-OwnedTask($record){
 }
 function Reload([string]$exe,[string]$data){try{Run $exe @('--reload','--dir',$data) 15000|Out-Null;return $true}catch{return $false}}
 function Assert-UiState($value){
-  if($value.guiStatePreserved -isnot [bool] -or -not $value.guiStatePreserved){throw '未能确认 Clash 的焦点及窗口状态保持不变，已停止操作并保留恢复资料。'}
-  foreach($flag in @('foregroundUnchanged','visibilityUnchanged','iconicStateUnchanged','windowExistenceUnchanged')){
+  if($value.guiStatePreserved -isnot [bool] -or -not $value.guiStatePreserved){throw '未能确认 Clash 的焦点保护及窗口状态，已停止操作并保留恢复资料。'}
+  if($value.monitor.foregroundUnchanged -isnot [bool]){throw 'Clash 后台同步缺少有效的原始前台状态诊断，已停止操作并保留恢复资料。'}
+  foreach($flag in @('focusPreserved','noClashActivation','visibilityUnchanged','iconicStateUnchanged','windowExistenceUnchanged')){
     if($value.monitor.$flag -isnot [bool] -or -not $value.monitor.$flag){throw ('Clash 后台同步状态核验失败：'+$flag+'，已停止操作并保留恢复资料。')}
   }
 }
 function Assert-StandardClashBase([string]$candidate){
-  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.3 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
+  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.3 r2 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
 }
 function Validate-Paths {
   $script:base=Full (Ini 'ClashBase');$script:steamDir=Full (Ini 'SteamDir');$script:core=Full (Ini 'Core');$script:pipe=Ini 'Pipe' 'verge-mihomo'
@@ -213,9 +214,9 @@ try {
     $current=Read-Inputs $base
     if(-not $existing -and $current.script -match 'BEGIN STEAM TUN BYPASS|BEGIN STEAM DOWNLOAD BYPASS'){throw '检测到其他版本正在管理此配置，已取消安装。'}
     $exe=Join-Path $InstallRoot 'SteamDownloadBypass.exe';$instance=if($existing){$existing.instanceId}else{[guid]::NewGuid().ToString()}
-    $record=[pscustomobject]@{productId=$productId;version='4.0.3';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
+    $record=[pscustomobject]@{productId=$productId;version='4.0.3-r2';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
     $validator=Join-Path $InstallRoot 'MihomoValidator.exe'
-    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.3'}
+    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.3-r2'}
     $beforeChanged=$false;$createdTask=$false;$createdData=$false
     try {
       Assert-DataRoot $dataRoot
