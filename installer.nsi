@@ -13,10 +13,10 @@ RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.0.1.0"
+VIProductVersion "4.0.1.1"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.0.1"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.0.1 r2"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase

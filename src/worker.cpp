@@ -192,7 +192,7 @@ static int selfTest(){auto testNow=nowMs();J expiry={{"1.1.1.1",{{"lastSeen",tes
 #include "gui_sync.hpp"
 #include "lifecycle.hpp"
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){WSADATA ws{};WSAStartup(MAKEWORD(2,2),&ws);int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);fs::path exe=argv[0],dir=exe.parent_path();auto output=[&](const J&j){auto s=j.dump(2,' ',true);auto out=GetStdHandle(STD_OUTPUT_HANDLE);if(out&&out!=INVALID_HANDLE_VALUE){DWORD written;WriteFile(out,s.data(),(DWORD)s.size(),&written,nullptr);}};try{
-  if(argc>1&&std::wstring(argv[1])==L"--self-test"){selfTest();lifecycleTest();guiProjectionTest();output({{"result","passed"},{"groups",22}});return 0;}
+  if(argc>1&&std::wstring(argv[1])==L"--self-test"){selfTest();lifecycleTest();guiProjectionTest();output({{"result","passed"},{"groups",26}});return 0;}
   if(argc>3&&std::wstring(argv[1])==L"--project"){auto input=readJson(fs::path(argv[2]));writeJson(fs::path(argv[3]),project(input["inputs"],strings(input["domains"]),strings(input["cidrs"]),strings(input["previousCidrs"])));return 0;}
   if(argc>3&&(std::wstring(argv[1])==L"--setup-config"||std::wstring(argv[1])==L"--remove-config")){auto request=readJson(fs::path(argv[2]));writeJson(fs::path(argv[3]),std::wstring(argv[1])==L"--setup-config"?bootstrapProjection(request):removalProjection(request));return 0;}
   if(argc>3&&std::wstring(argv[1])==L"--verify-uninstall"){writeJson(fs::path(argv[3]),verifyUninstall(readJson(fs::path(argv[2]))));return 0;}

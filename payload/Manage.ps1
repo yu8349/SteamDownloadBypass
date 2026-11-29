@@ -219,7 +219,7 @@ try {
       Run $record.executable @('--release-routes','--dir',$dataRoot)|Out-Null
       Apply-Inputs $record.base $current $after
       Save (Join-Path $dataRoot 'uninstall-ui-input.json') @{base=$record.base;pipeName=$settings.pipeName;managedCidrs=$managedCidrs;baselineCidrs=@($after.baselineCidrs)}
-      Run $record.executable @('--sync-clash-ui',(Join-Path $dataRoot 'uninstall-ui-input.json'),(Join-Path $dataRoot 'uninstall-ui-output.json')) 90000|Out-Null
+      Run $record.executable @('--sync-clash-ui',(Join-Path $dataRoot 'uninstall-ui-input.json'),(Join-Path $dataRoot 'uninstall-ui-output.json')) 120000|Out-Null
       $ui=Json (Join-Path $dataRoot 'uninstall-ui-output.json')
       if($ui.synchronized -isnot [bool] -or -not $ui.synchronized -or $null -eq $ui.expectedCidrs){throw '未能确认 Clash 设置界面的排除项已同步。'}
       if(-not (Reload $record.executable $dataRoot)){throw 'Clash 界面已保存，但运行内核的完整配置刷新未通过，已保留恢复资料。'}
