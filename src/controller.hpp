@@ -140,15 +140,15 @@ static std::vector<std::wstring> controllerCandidates() {
   return out;
 }
 
-static J readController() {
+static J readController(const RpcOptions& options = {}) {
   std::string errors;
-  auto probe = []() -> J {
-    auto version = rpc("/version");
+  auto probe = [&]() -> J {
+    auto version = rpc("/version", "GET", nullptr, options);
     if (!version.is_object() || text(version, "version").empty())
       throw std::runtime_error("Controller /version returned an invalid object");
-    auto configs = rpc("/configs");
+    auto configs = rpc("/configs", "GET", nullptr, options);
     if (!configs.is_object()) throw std::runtime_error("Controller /configs returned an invalid object");
-    auto connections = rpc("/connections");
+    auto connections = rpc("/connections", "GET", nullptr, options);
     if (!connections.is_object() || !connections.contains("connections"))
       throw std::runtime_error("Controller /connections returned an invalid object");
     // Mihomo serializes its nil Go slice as null when there are no connections.
@@ -215,6 +215,21 @@ static fs::path runtimeConfigPath() {
   return result;
 }
 
+static J ensureControllerForRequest(const J& request) {
+  J settings;
+  auto data = text(request, "dataRoot");
+  if (!data.empty()) settings = readJson(pathOf(data) / L"settings.json");
+  else settings = {{"base", text(request,"base")}, {"pipeName",text(request,"pipeName","auto")}};
+  if (!text(request,"base").empty() && fs::weakly_canonical(pathOf(text(settings,"base"))) != fs::weakly_canonical(pathOf(text(request,"base"))))
+    throw std::runtime_error("Controller request and installation profile do not match");
+  // A selected pipe captured by the worker is preferred, while account scope
+  // and discovery still remain independently checked by configureController.
+  if (!text(request,"pipeName").empty()) settings["pipeName"]=text(request,"pipeName");
+  configureController(settings);
+  return readController();
+}
+
+#ifdef SDB_TEST_BUILD
 static void controllerSelfTest() {
   const std::string owner(64, 'a'), other(64, 'b');
   if (normalizedControllerPipe("\\\\.\\pipe\\verge-mihomo", owner) != L"verge-mihomo")
@@ -227,3 +242,4 @@ static void controllerSelfTest() {
     if (!refused) throw std::runtime_error("Unsafe or foreign-account controller accepted");
   }
 }
+#endif
