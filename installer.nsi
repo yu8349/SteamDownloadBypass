@@ -6,17 +6,18 @@
 !include "x64.nsh"
 !include "WinVer.nsh"
 Name "Steam 下载直连助手"
-OutFile "dist\SteamDownloadBypass-Setup-4.0.1-x64.exe"
+OutFile "dist\SteamDownloadBypass-Setup-4.0.2-x64.exe"
 InstallDir "$PROGRAMFILES64\Steam Download Bypass"
 InstallDirRegKey HKCU "Software\SteamDownloadBypass" "InstallRoot"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.0.1.1"
+VIProductVersion "4.0.2.0"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.0.1 r2"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.0.2"
+VIAddVersionKey /LANG=2052 "ProductVersion" "4.0.2"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase
@@ -41,7 +42,7 @@ Page custom PathsCreate PathsLeave
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\使用说明.txt"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "请打开 Clash Verge 主窗口，并关闭已打开的设置对话框。卸载时会通过 Clash 自身的设置界面同步清理本工具的排除项，无需退出或重启 Clash，保留其他规则。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "请保持 Clash Verge 运行，并关闭已打开的设置对话框。支持后台、最小化和普通托盘隐藏；同步期间暂勿切换窗口或操作 Clash。卸载会同步清理本工具的排除项，无需重启，保留其他规则。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
@@ -235,7 +236,7 @@ Section "安装"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\SteamDownloadBypass" "InstallRoot" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayName" "Steam 下载直连助手"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.2"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'

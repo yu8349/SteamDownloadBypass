@@ -91,8 +91,14 @@ function Start-OwnedTask($record){
   Start-ScheduledTask -TaskName $record.taskName
 }
 function Reload([string]$exe,[string]$data){try{Run $exe @('--reload','--dir',$data) 15000|Out-Null;return $true}catch{return $false}}
+function Assert-UiState($value){
+  if($value.guiStatePreserved -isnot [bool] -or -not $value.guiStatePreserved){throw '未能确认 Clash 的焦点及窗口状态保持不变，已停止操作并保留恢复资料。'}
+  foreach($flag in @('foregroundUnchanged','visibilityUnchanged','iconicStateUnchanged','windowExistenceUnchanged')){
+    if($value.monitor.$flag -isnot [bool] -or -not $value.monitor.$flag){throw ('Clash 后台同步状态核验失败：'+$flag+'，已停止操作并保留恢复资料。')}
+  }
+}
 function Assert-StandardClashBase([string]$candidate){
-  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.1 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
+  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.2 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
 }
 function Validate-Paths {
   $script:base=Full (Ini 'ClashBase');$script:steamDir=Full (Ini 'SteamDir');$script:core=Full (Ini 'Core');$script:pipe=Ini 'Pipe' 'verge-mihomo'
@@ -139,9 +145,9 @@ try {
     $current=Read-Inputs $base
     if(-not $existing -and $current.script -match 'BEGIN STEAM TUN BYPASS|BEGIN STEAM DOWNLOAD BYPASS'){throw '检测到其他版本正在管理此配置，已取消安装。'}
     $exe=Join-Path $InstallRoot 'SteamDownloadBypass.exe';$instance=if($existing){$existing.instanceId}else{[guid]::NewGuid().ToString()}
-    $record=[pscustomobject]@{productId=$productId;version='4.0.1';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
+    $record=[pscustomobject]@{productId=$productId;version='4.0.2';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
     $validator=Join-Path $InstallRoot 'MihomoValidator.exe'
-    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.1'}
+    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.2'}
     $beforeChanged=$false;$createdTask=$false;$createdData=$false
     try {
       Assert-DataRoot $dataRoot
@@ -151,7 +157,8 @@ try {
       Save (Join-Path $dataRoot 'install-ui-check-input.json') @{base=$base;pipeName=$pipe}
       Run $exe @('--check-clash-ui',(Join-Path $dataRoot 'install-ui-check-input.json'),(Join-Path $dataRoot 'install-ui-check-output.json')) 15000|Out-Null
       $uiReady=Json (Join-Path $dataRoot 'install-ui-check-output.json')
-      if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始写入 Clash 配置：请打开当前账户的 Clash 主窗口并关闭设置对话框后重试安装。'}
+      if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始写入 Clash 配置：请运行当前账户的 Clash 并关闭设置对话框后重试安装。'}
+      Assert-UiState $uiReady
       Copy-Item -LiteralPath $core -Destination $validator -Force
       if($existing){Stop-OwnedTask $existing}else{
         $manifest=Json (Join-Path $InstallRoot 'seed-domains.json')
@@ -196,7 +203,8 @@ try {
     Save (Join-Path $dataRoot 'uninstall-ui-check-input.json') @{base=$record.base;pipeName=$settings.pipeName}
     Run $record.executable @('--check-clash-ui',(Join-Path $dataRoot 'uninstall-ui-check-input.json'),(Join-Path $dataRoot 'uninstall-ui-check-output.json')) 15000|Out-Null
     $uiReady=Json (Join-Path $dataRoot 'uninstall-ui-check-output.json')
-    if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始卸载：请打开当前账户的 Clash Verge 主窗口，并关闭其设置对话框后重试。'}
+    if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始卸载：请保持当前账户的 Clash 运行，并关闭其设置对话框后重试。'}
+    Assert-UiState $uiReady
     # Suspend the owned task before taking the final ownership/config snapshot.
     # A canceled cleanup must not allow it to add entries again at next logon.
     Stop-OwnedTask $record -Disable
@@ -222,6 +230,7 @@ try {
       Run $record.executable @('--sync-clash-ui',(Join-Path $dataRoot 'uninstall-ui-input.json'),(Join-Path $dataRoot 'uninstall-ui-output.json')) 120000|Out-Null
       $ui=Json (Join-Path $dataRoot 'uninstall-ui-output.json')
       if($ui.synchronized -isnot [bool] -or -not $ui.synchronized -or $null -eq $ui.expectedCidrs){throw '未能确认 Clash 设置界面的排除项已同步。'}
+      Assert-UiState $ui
       if(-not (Reload $record.executable $dataRoot)){throw 'Clash 界面已保存，但运行内核的完整配置刷新未通过，已保留恢复资料。'}
       $request.base=$record.base;$request.pipeName=$settings.pipeName;$request.expectedCidrs=@($ui.expectedCidrs);$request.routeState=$state
       Save (Join-Path $dataRoot 'uninstall-verify-input.json') $request

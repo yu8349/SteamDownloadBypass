@@ -1,4 +1,4 @@
-Steam Download Bypass 4.0.1 r2 - source build
+Steam Download Bypass 4.0.2 - source build
 
 Build on Windows x64 with a MinGW-w64 C++17 compiler and NSIS 3.x.
 The release was built with GCC 16.1 and NSIS 3.11.
@@ -17,9 +17,9 @@ The bundled json.hpp is nlohmann/json 3.12.0; see ThirdPartyNotices.txt.
 This source archive intentionally excludes build tools, local test records,
 learned IP addresses, personal subscriptions and installed runtime data.
 
-4.0.1 is the legacy fixed-pipe branch: verge-mihomo and the older AppData
+4.0.2 is the legacy fixed-pipe branch: verge-mihomo and the older AppData
 runtime layout. Its target is Clash Verge Rev 2.4.5 with mihomo 1.19.19. Native
-regressions/build checks do not replace actual 4.0.1 install/uninstall testing;
+regressions/build checks do not replace actual 4.0.2 install/uninstall testing;
 that verification is to be performed manually by the user. It does not add the
 4.1 service-pipe/runtime compatibility features for
 Clash Verge Rev 2.5.10, and it does not support in-place installation.
@@ -40,12 +40,35 @@ and the installation record, keep the background task stopped/disabled, and
 report incomplete uninstall. Do not treat a core reload alone as proof that
 Clash's cached settings were synchronized.
 
-r2 waits up to 30 seconds for official Save confirmation, within one shared
+4.0.2 waits up to 30 seconds for official Save confirmation, within one shared
 75-second UI budget and a 120-second management-process timeout. Blank, stale,
 hidden, ambiguous or unavailable accessibility state is not proof of success.
 After Save is invoked, an unconfirmed submission is never automatically canceled.
 
-The build also creates SteamDownloadBypass-UninstallFix-4.0.1-r2.zip with only
+The build also creates SteamDownloadBypass-UninstallFix-4.0.2.zip with only
 the public native EXE, Manage.ps1 and UNINSTALL-REPAIR.md. This is the manual
 repair path for an already installed 4.0.1; it contains no user settings or IPs.
 The normal installer still requires a fresh install. Git never tracks ZIPs.
+
+4.0.2 selects a verified WebView renderer belonging to the current user's Clash
+main window, including minimized and tray-hidden windows. Text writes and
+button actions use Legacy accessibility patterns without an Invoke/ValuePattern
+write fallback. A temporary monitor checks foreground, visibility, minimized
+state and window identity. It is used only by setup/removal/diagnostic commands,
+never by the resident download worker. Lightweight mode that destroys the GUI
+is unsupported and fails without forcing a window to appear.
+
+Before removal Save, retained GUI exclusions must match the current on-disk
+retained CIDR union. Conflicts or concurrent edits stop cleanup and preserve
+recovery material. The same-value diagnostic first edits whitespace, restores
+the exact original text, then saves and reopens it for independent readback.
+It does not accept replacement lists or ownership data.
+
+All 4.0.2 artifacts contain 4.0.2 in their filenames, including Setup, Source,
+UninstallFix, the share ZIP, readme and checksum file. Existing original/r2
+artifacts must be kept separately; do not overwrite their release filenames.
+
+Known page-state limitation: before installation or removal, select Settings in
+the Clash main window and close popup dialogs. The main window may then be
+minimized or tray-hidden. Other initial pages are not reliably recognized by
+the current renderer preflight; this rename does not fix that behavior.
