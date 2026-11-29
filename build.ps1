@@ -1,6 +1,16 @@
-﻿param([string]$Cxx='g++',[string]$NsisRoot=$env:NSIS_ROOT,[switch]$PackageOnly)
+﻿param([string]$Cxx='g++',[string]$NsisRoot=$env:NSIS_ROOT,[switch]$PackageOnly,[switch]$TestBuild)
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
+if($TestBuild -and $PackageOnly){throw '-TestBuild cannot be combined with -PackageOnly'}
+if($TestBuild){
+  $testRoot=Join-Path $root 'tests\build'
+  New-Item -ItemType Directory -Path $testRoot -Force|Out-Null
+  $testBinary=Join-Path $testRoot 'SteamDownloadBypass-tests.exe'
+  Push-Location (Join-Path $root 'src')
+  try {& $Cxx -std=c++17 -Os -DNDEBUG -DSDB_TEST_BUILD -s -static -municode -mwindows worker.cpp -o $testBinary -liphlpapi -lws2_32 -lshell32 -lole32 -loleaut32 -luuid -ladvapi32;if($LASTEXITCODE -ne 0){throw 'Test worker compilation failed'}}finally{Pop-Location}
+  Get-Item -LiteralPath $testBinary|Select-Object Name,Length
+  return
+}
 New-Item -ItemType Directory -Path (Join-Path $root 'dist') -Force|Out-Null
 if(-not $NsisRoot){$NsisRoot=Join-Path $root 'tools\nsis-3.11'}
 $compiler=Join-Path $NsisRoot 'Bin\makensis.exe'
@@ -24,14 +34,14 @@ function Write-Archive([string]$destination,[string]$inputRoot,[string[]]$entrie
     Move-Item -LiteralPath $temporary -Destination $destination -Force
   }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
 }
-$sourceEntries=@('src/worker.cpp','src/lifecycle.hpp','src/gui_sync.hpp','src/auto_sync.hpp','src/json.hpp','payload/Manage.ps1','payload/seed-domains.json','payload/ThirdPartyNotices.txt','payload/使用说明.txt','installer.nsi','build.ps1','BUILD.txt','README.md','CHANGELOG.md','TESTING.md','UNINSTALL-REPAIR.md','tests/Test-ReloadPipe.ps1','tests/test-reload-lifecycle.ps1','tests/test-run-capture.ps1')
-Write-Archive (Join-Path $dist 'SteamDownloadBypass-Source-4.0.3-r3.zip') $root $sourceEntries
-Write-Archive (Join-Path $dist 'SteamDownloadBypass-UninstallFix-4.0.3-r3.zip') $root @('payload/SteamDownloadBypass.exe','payload/Manage.ps1','UNINSTALL-REPAIR.md') -Flatten
-Copy-Item -LiteralPath (Join-Path $root 'payload\使用说明.txt') -Destination (Join-Path $dist '使用说明-4.0.3-r3.txt') -Force
-$shared=@('SteamDownloadBypass-Setup-4.0.3-r3-x64.exe','SteamDownloadBypass-Source-4.0.3-r3.zip','SteamDownloadBypass-UninstallFix-4.0.3-r3.zip','使用说明-4.0.3-r3.txt')
+$sourceEntries=@('src/worker.cpp','src/lifecycle.hpp','src/gui_sync.hpp','src/auto_sync.hpp','src/sync_projection.hpp','src/test_support.hpp','src/json.hpp','payload/Manage.ps1','payload/seed-domains.json','payload/ThirdPartyNotices.txt','payload/使用说明.txt','installer.nsi','build.ps1','BUILD.txt','README.md','CHANGELOG.md','TESTING.md','UNINSTALL-REPAIR.md','tests/native-tests.hpp','tests/test-sync-cache.cpp','tests/test-uninstall-modes.ps1','tests/test-release-cli.ps1','tests/Test-ReloadPipe.ps1','tests/test-reload-lifecycle.ps1','tests/test-run-capture.ps1')
+Write-Archive (Join-Path $dist 'SteamDownloadBypass-Source-4.0.4.zip') $root $sourceEntries
+Write-Archive (Join-Path $dist 'SteamDownloadBypass-UninstallFix-4.0.4.zip') $root @('payload/SteamDownloadBypass.exe','payload/Manage.ps1','UNINSTALL-REPAIR.md') -Flatten
+Copy-Item -LiteralPath (Join-Path $root 'payload\使用说明.txt') -Destination (Join-Path $dist '使用说明-4.0.4.txt') -Force
+$shared=@('SteamDownloadBypass-Setup-4.0.4-x64.exe','SteamDownloadBypass-Source-4.0.4.zip','SteamDownloadBypass-UninstallFix-4.0.4.zip','使用说明-4.0.4.txt')
 $hashes=@($shared|ForEach-Object {((Get-FileHash -LiteralPath (Join-Path $dist $_) -Algorithm SHA256).Hash.ToLower()+'  '+$_)})
-[IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS-4.0.3-r3.txt'),($hashes -join "`r`n")+"`r`n",[Text.UTF8Encoding]::new($false))
-Copy-Item -LiteralPath (Join-Path $dist '使用说明-4.0.3-r3.txt') -Destination (Join-Path $dist '使用说明.txt') -Force
-Copy-Item -LiteralPath (Join-Path $dist 'SHA256SUMS-4.0.3-r3.txt') -Destination (Join-Path $dist 'SHA256SUMS.txt') -Force
-Write-Archive (Join-Path $dist 'SteamDownloadBypass-通用安装包-4.0.3-r3.zip') $dist @($shared+@('SHA256SUMS-4.0.3-r3.txt'))
-Get-Item -LiteralPath (Join-Path $root 'dist\SteamDownloadBypass-Setup-4.0.3-r3-x64.exe')|Select-Object Name,Length
+[IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS-4.0.4.txt'),($hashes -join "`r`n")+"`r`n",[Text.UTF8Encoding]::new($false))
+Copy-Item -LiteralPath (Join-Path $dist '使用说明-4.0.4.txt') -Destination (Join-Path $dist '使用说明.txt') -Force
+Copy-Item -LiteralPath (Join-Path $dist 'SHA256SUMS-4.0.4.txt') -Destination (Join-Path $dist 'SHA256SUMS.txt') -Force
+Write-Archive (Join-Path $dist 'SteamDownloadBypass-通用安装包-4.0.4.zip') $dist @($shared+@('SHA256SUMS-4.0.4.txt'))
+Get-Item -LiteralPath (Join-Path $root 'dist\SteamDownloadBypass-Setup-4.0.4-x64.exe')|Select-Object Name,Length

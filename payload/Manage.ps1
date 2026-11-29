@@ -88,13 +88,14 @@ function Run([string]$exe,[string[]]$arguments,[int]$timeout=45000,$execution=$n
     $proc.Dispose()
   }
 }
+function Get-InputPaths([string]$base){return @{script=(Join-Path $base 'profiles\Script.js');base=(Join-Path $base 'config.yaml');live=(Join-Path $base 'clash-verge.yaml')}}
 function Read-Inputs([string]$base,$fallback=$null){
-  $paths=@{script=(Join-Path $base 'profiles\Script.js');base=(Join-Path $base 'config.yaml');live=(Join-Path $base 'clash-verge.yaml')};$values=@{}
+  $paths=Get-InputPaths $base;$values=@{}
   foreach($key in $paths.Keys){if(Test-Path -LiteralPath $paths[$key]){$values[$key]=[IO.File]::ReadAllText($paths[$key])}elseif($null -ne $fallback){$values[$key]=$fallback.$key}else{throw ('缺少配置文件：'+$paths[$key])}}
   return $values
 }
 function Apply-Inputs([string]$base,$before,$after,[switch]$SkipMissing){
-  $paths=@{script=(Join-Path $base 'profiles\Script.js');base=(Join-Path $base 'config.yaml');live=(Join-Path $base 'clash-verge.yaml')}
+  $paths=Get-InputPaths $base
   foreach($key in $paths.Keys){if($SkipMissing -and -not (Test-Path -LiteralPath $paths[$key])){continue};if([IO.File]::ReadAllText($paths[$key]) -ne $before[$key]){throw 'Clash 配置正在变化，请稍后重试。'}}
   $written=@()
   try {foreach($key in @('script','base','live')){if($SkipMissing -and -not (Test-Path -LiteralPath $paths[$key])){continue};if($before[$key] -ne $after.$key){if([IO.File]::ReadAllText($paths[$key]) -ne $before[$key]){throw 'Clash 配置在安装期间发生变化，请重试。'};Atomic $paths[$key] $after.$key;$written+=@($key)}}}
@@ -114,6 +115,48 @@ function Get-OwnedProcesses($record){
     [pscustomobject]@{ProcessId=[long]$process.ProcessId;Role=$role}
   }
 }
+function Get-ClashUninstallState($record){
+  # Window visibility is not process lifetime: minimized, tray and lightweight
+  # clients still require the official online save path. The resident service
+  # alone is deliberately absent from this query.
+  $filter="Name='clash-verge.exe' OR Name='verge-mihomo.exe' OR Name='verge-mihomo-alpha.exe' OR Name='mihomo.exe' OR Name='clash-meta.exe'"
+  try{$processes=@(Get-CimInstance Win32_Process -Filter $filter -OperationTimeoutSec 5 -ErrorAction Stop)}catch{throw ('无法查询 Clash 进程状态，未假定其已退出，已保留恢复资料：'+$_.Exception.Message)}
+  $clients=@();$cores=@();$uncertainCores=@()
+  foreach($process in $processes){
+    $name=[string]$process.Name
+    if($name -notin @('clash-verge.exe','verge-mihomo.exe','verge-mihomo-alpha.exe','mihomo.exe','clash-meta.exe')){throw 'Clash 进程查询返回了无法识别的结果，已保留恢复资料。'}
+    try{
+      $owner=Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -OperationTimeoutSec 5 -ErrorAction Stop
+      if($null -eq $owner -or $owner.ReturnValue -ne 0 -or -not $owner.Sid){throw 'GetOwnerSid 未返回有效的进程所有者。'}
+      $ownerSid=[Security.Principal.SecurityIdentifier]::new([string]$owner.Sid).Value
+    }catch{throw ('无法确认 '+$name+'（PID '+$process.ProcessId+'）的账户归属，未假定 Clash 已退出，已保留恢复资料：'+$_.Exception.Message)}
+    if($process.ProcessId -le 0){throw 'Clash 进程查询返回了无效的进程编号，已保留恢复资料。'}
+    try{
+      if($null -eq $process.CreationDate -or [string]::IsNullOrWhiteSpace([string]$process.CreationDate)){throw '进程未提供创建时间。'}
+      $created=[DateTime]$process.CreationDate
+      if($created -eq [DateTime]::MinValue -or $created -eq [DateTime]::MaxValue){throw '进程创建时间无效。'}
+      $stamp=$created.ToUniversalTime().ToString('o')
+    }catch{throw ('无法确认 '+$name+'（PID '+$process.ProcessId+'）的创建时间，不能排除进程已重启或编号复用，已保留恢复资料：'+$_.Exception.Message)}
+    $token=$name+':'+$process.ProcessId+':'+$stamp
+    $isOwner=$ownerSid -eq $record.ownerSid
+    if($name -eq 'clash-verge.exe'){
+      if($isOwner){$clients+=@($token)}
+      continue
+    }
+    $usesProfile=$process.CommandLine -and ([string]$process.CommandLine).IndexOf((Full $record.base),[StringComparison]::OrdinalIgnoreCase) -ge 0
+    if($isOwner -or $usesProfile){$cores+=@($token)}
+    elseif($ownerSid -in @('S-1-5-18','S-1-5-19','S-1-5-20')){$uncertainCores+=@($token)}
+    # A core belonging to another identified interactive account is not ours.
+  }
+  if(-not $clients.Count -and $uncertainCores.Count){throw ('Clash 客户端已退出，但仍发现服务账户运行的 mihomo 内核，无法确认配置归属，已保留恢复资料；请先正常退出对应 Clash 内核后重试。进程：'+($uncertainCores -join ', '))}
+  if(-not $clients.Count -and $cores.Count){throw ('Clash 客户端已退出，但相关 mihomo 内核仍在运行，不能使用离线卸载，已保留恢复资料；请先正常退出对应 Clash 内核后重试。进程：'+($cores -join ', '))}
+  $mode=if($clients.Count){'online'}else{'offline'}
+  return [pscustomobject]@{mode=$mode;signature=((@($clients)+@($cores)+@($uncertainCores)|Sort-Object) -join '|');clients=@($clients);cores=@($cores);serviceCores=@($uncertainCores)}
+}
+function Assert-ClashUninstallState($record,$expected){
+  $current=Get-ClashUninstallState $record
+  if($current.mode -cne $expected.mode -or $current.signature -cne $expected.signature){throw '卸载期间 Clash 或相关内核的运行状态发生变化，已停止后续清理并保留恢复资料；请等待状态稳定后重新运行卸载。'}
+}
 function Read-WorkerControl($record){
   $controlPath=Join-Path (Full $record.dataRoot) 'worker-control.json'
   if(-not (Test-Path -LiteralPath $controlPath)){return $null}
@@ -128,7 +171,7 @@ function Read-WorkerControl($record){
 function Stop-ElapsedMilliseconds([long]$started){return [math]::Floor(1000.0*([Diagnostics.Stopwatch]::GetTimestamp()-$started)/[Diagnostics.Stopwatch]::Frequency)}
 function Wait-StopPoll {Start-Sleep -Milliseconds 200}
 function Stop-OwnedTask($record,[switch]$Disable){
-  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.1-r4','4.0.2','4.0.3','4.0.3-r2','4.0.3-r3')){throw '此管理器不支持该安装版本的停止协议，未修改任务或配置。'}
+  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.1-r4','4.0.2','4.0.3','4.0.3-r2','4.0.3-r3','4.0.4')){throw '此管理器不支持该安装版本的停止协议，未修改任务或配置。'}
   $task=Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue
   if($task -and (@($task.Actions).Count -ne 1 -or (Full $task.Actions[0].Execute) -ne (Full $record.executable) -or $task.Actions[0].Arguments -ne ('--dir "'+$record.dataRoot+'"'))){throw '同名计划任务属于其他程序，已停止操作。'}
   if($task -and $Disable){Disable-ScheduledTask -TaskName $record.taskName -ErrorAction Stop|Out-Null}
@@ -224,7 +267,7 @@ function Assert-UiState($value){
   }
 }
 function Assert-StandardClashBase([string]$candidate){
-  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.3 r3 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
+  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.4 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
 }
 function Validate-Paths {
   $script:base=Full (Ini 'ClashBase');$script:steamDir=Full (Ini 'SteamDir');$script:core=Full (Ini 'Core');$script:pipe=Ini 'Pipe' 'verge-mihomo'
@@ -271,9 +314,9 @@ try {
     $current=Read-Inputs $base
     if(-not $existing -and $current.script -match 'BEGIN STEAM TUN BYPASS|BEGIN STEAM DOWNLOAD BYPASS'){throw '检测到其他版本正在管理此配置，已取消安装。'}
     $exe=Join-Path $InstallRoot 'SteamDownloadBypass.exe';$instance=if($existing){$existing.instanceId}else{[guid]::NewGuid().ToString()}
-    $record=[pscustomobject]@{productId=$productId;version='4.0.3-r3';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
+    $record=[pscustomobject]@{productId=$productId;version='4.0.4';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
     $validator=Join-Path $InstallRoot 'MihomoValidator.exe'
-    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.3-r3'}
+    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.4'}
     $beforeChanged=$false;$createdTask=$false;$createdData=$false;$installStartedAt=[DateTime]::UtcNow.ToString('o');$installClock=[Diagnostics.Stopwatch]::StartNew()
     try {
       Assert-DataRoot $dataRoot
@@ -307,7 +350,7 @@ try {
       $installFailure=$_;$recovered=$true;$rollbackError='';$keepDiagnostics=$installFailure.Exception.Data['LifecycleFailure'] -eq $true
       if($createdTask){try{Stop-OwnedTask $record;Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction SilentlyContinue}catch{Put 'KeepFiles' '1';throw ([InvalidOperationException]::new(($installFailure.Exception.Message+' 后台停止未确认，未继续回滚：'+$_.Exception.Message),$installFailure.Exception))}}
       if($beforeChanged){try{
-        $files=@{script=(Join-Path $base 'profiles\Script.js');base=(Join-Path $base 'config.yaml');live=(Join-Path $base 'clash-verge.yaml')}
+        $files=Get-InputPaths $base
         foreach($key in $files.Keys){$present=[IO.File]::ReadAllText($files[$key]);if($present -eq $after.$key){Atomic $files[$key] $current[$key]}elseif($present -ne $current[$key]){$recovered=$false}}
         Reload $exe $dataRoot 'InstallRollback' 'restore-installation'|Out-Null
       }catch{$recovered=$false;$rollbackError=$_.Exception.Message;$keepDiagnostics=$true}}
@@ -335,16 +378,26 @@ try {
     Assert-DataRoot $record.dataRoot -AllowLegacy
     $dataRoot=Full $record.dataRoot
     Ensure-NoLinks $InstallRoot;Ensure-NoLinks $dataRoot;Ensure-NoLinks $record.base
-    $settings=Json (Join-Path $dataRoot 'settings.json')
+    $uninstallStartedAt=[DateTime]::UtcNow.ToString('o');$uninstallClock=[Diagnostics.Stopwatch]::StartNew();$uninstallPhase='detect-clash';$clashState=$null
     try {
+      $settings=Json (Join-Path $dataRoot 'settings.json')
+      # Decide before modifying our task, then pin this process snapshot for the
+      # whole transaction. A tray/minimized client always takes the online path.
+      $clashState=Get-ClashUninstallState $record
       # Stop new writers and let any accepted GUI Save settle before inspecting
       # the interface or reading final ownership/configuration snapshots.
+      $uninstallPhase='stop-owned-writers'
       Stop-OwnedTask $record -Disable
-      Save (Join-Path $dataRoot 'uninstall-ui-check-input.json') @{base=$record.base;pipeName=$settings.pipeName;dataRoot=$dataRoot;instanceId=$record.instanceId}
-      Run $record.executable @('--check-clash-ui',(Join-Path $dataRoot 'uninstall-ui-check-input.json'),(Join-Path $dataRoot 'uninstall-ui-check-output.json')) 15000|Out-Null
-      $uiReady=Json (Join-Path $dataRoot 'uninstall-ui-check-output.json')
-      if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始清理配置：请保持当前账户的 Clash 运行，并关闭其设置对话框后重试。'}
-      Assert-UiState $uiReady
+      Assert-ClashUninstallState $record $clashState
+      if($clashState.mode -eq 'online'){
+        $uninstallPhase='online-ui-preflight'
+        Save (Join-Path $dataRoot 'uninstall-ui-check-input.json') @{base=$record.base;pipeName=$settings.pipeName;dataRoot=$dataRoot;instanceId=$record.instanceId}
+        Run $record.executable @('--check-clash-ui',(Join-Path $dataRoot 'uninstall-ui-check-input.json'),(Join-Path $dataRoot 'uninstall-ui-check-output.json')) 15000|Out-Null
+        $uiReady=Json (Join-Path $dataRoot 'uninstall-ui-check-output.json')
+        if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始清理配置：请保持当前账户的 Clash 运行，并关闭其设置对话框后重试。'}
+        Assert-UiState $uiReady
+      }
+      $uninstallPhase='ownership-projection'
       $baseline=Json (Join-Path $dataRoot 'baseline.json');$current=Read-Inputs $record.base $baseline
       $manifest=Json (Join-Path $dataRoot 'manifest.json')
       $state=if(Test-Path -LiteralPath (Join-Path $dataRoot 'state.json')){Json (Join-Path $dataRoot 'state.json')}else{[pscustomobject]@{}}
@@ -359,31 +412,68 @@ try {
       if(-not (Test-Path -LiteralPath $settings.core)){throw '缺少配置验证程序，已保留安装和恢复数据。'}
       Run $settings.core @('-t','-d',$record.base,'-f',(Join-Path $dataRoot 'remove-candidate.yaml'))|Out-Null
       $backup=Join-Path $dataRoot 'uninstall-backup.json'
-      if(-not (Test-Path -LiteralPath $backup)){Save $backup @{before=$current;after=$after;managedCidrs=$managedCidrs;managedDomains=$domains;time=[DateTime]::UtcNow.ToString('o')}}
+      if(-not (Test-Path -LiteralPath $backup)){Save $backup @{before=$current;after=$after;managedCidrs=$managedCidrs;managedDomains=$domains;mode=$clashState.mode;time=[DateTime]::UtcNow.ToString('o')}}
+      $uninstallPhase='apply-owned-cleanup'
+      Assert-ClashUninstallState $record $clashState
       Run $record.executable @('--release-routes','--dir',$dataRoot)|Out-Null
+      Assert-ClashUninstallState $record $clashState
       Apply-Inputs $record.base $current $after
-      Save (Join-Path $dataRoot 'uninstall-ui-input.json') @{base=$record.base;pipeName=$settings.pipeName;managedCidrs=$managedCidrs;baselineCidrs=@($after.baselineCidrs)}
-      Run $record.executable @('--sync-clash-ui',(Join-Path $dataRoot 'uninstall-ui-input.json'),(Join-Path $dataRoot 'uninstall-ui-output.json')) 120000|Out-Null
-      $ui=Json (Join-Path $dataRoot 'uninstall-ui-output.json')
-      if($ui.synchronized -isnot [bool] -or -not $ui.synchronized -or $null -eq $ui.expectedCidrs){throw '未能确认 Clash 设置界面的排除项已同步。'}
-      Assert-UiState $ui
-      try{Reload $record.executable $dataRoot 'Uninstall' 'after-official-gui-save'|Out-Null}catch{throw ([InvalidOperationException]::new(('Clash 界面已保存，但'+$_.Exception.Message),$_.Exception))}
-      $request.base=$record.base;$request.pipeName=$settings.pipeName;$request.expectedCidrs=@($ui.expectedCidrs);$request.routeState=$state
+      $request.base=$record.base;$request.routeState=$state
+      if($clashState.mode -eq 'online'){
+        $uninstallPhase='online-ui-save'
+        Save (Join-Path $dataRoot 'uninstall-ui-input.json') @{base=$record.base;pipeName=$settings.pipeName;managedCidrs=$managedCidrs;baselineCidrs=@($after.baselineCidrs)}
+        Run $record.executable @('--sync-clash-ui',(Join-Path $dataRoot 'uninstall-ui-input.json'),(Join-Path $dataRoot 'uninstall-ui-output.json')) 120000|Out-Null
+        $ui=Json (Join-Path $dataRoot 'uninstall-ui-output.json')
+        if($ui.synchronized -isnot [bool] -or -not $ui.synchronized -or $null -eq $ui.expectedCidrs){throw '未能确认 Clash 设置界面的排除项已同步。'}
+        Assert-UiState $ui
+        $uninstallPhase='online-reload'
+        try{Reload $record.executable $dataRoot 'Uninstall' 'after-official-gui-save'|Out-Null}catch{throw ([InvalidOperationException]::new(('Clash 界面已保存，但'+$_.Exception.Message),$_.Exception))}
+        $request.pipeName=$settings.pipeName;$request.expectedCidrs=@($ui.expectedCidrs)
+        $verifyCommand='--verify-uninstall'
+      }else{
+        # No client or related core exists: there is no in-memory GUI/kernel
+        # state to synchronize. Verify each cleaned file and owned routes only.
+        $request.expectedInputs=@{script=$after.script;base=$after.base;live=$after.live}
+        $verifyCommand='--verify-uninstall-offline'
+      }
+      $uninstallPhase='verify-cleanup'
       Save (Join-Path $dataRoot 'uninstall-verify-input.json') $request
-      Run $record.executable @('--verify-uninstall',(Join-Path $dataRoot 'uninstall-verify-input.json'),(Join-Path $dataRoot 'uninstall-verify-output.json')) 30000|Out-Null
+      Run $record.executable @($verifyCommand,(Join-Path $dataRoot 'uninstall-verify-input.json'),(Join-Path $dataRoot 'uninstall-verify-output.json')) 30000|Out-Null
       $verified=Json (Join-Path $dataRoot 'uninstall-verify-output.json')
       if($verified.verified -isnot [bool] -or -not $verified.verified){throw '卸载后的配置或路由验证未通过。'}
+      $uninstallPhase='remove-owned-task'
+      Assert-ClashUninstallState $record $clashState
+      if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction Stop}
+      if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){throw '配置已清理，但启动任务未能删除；已保留 data，请重新运行卸载。'}
+      $uninstallPhase='final-verification'
+      if($clashState.mode -eq 'offline'){
+        Run $record.executable @($verifyCommand,(Join-Path $dataRoot 'uninstall-verify-input.json'),(Join-Path $dataRoot 'uninstall-verify-output.json')) 30000|Out-Null
+        $verified=Json (Join-Path $dataRoot 'uninstall-verify-output.json')
+        if($verified.verified -isnot [bool] -or -not $verified.verified){throw '最终离线配置或路由验证未通过，已保留恢复资料。'}
+      }
+      Assert-ClashUninstallState $record $clashState
+      $uninstallPhase='remove-owned-data'
+      Remove-OwnedData $dataRoot -AllowLegacy
     } catch {
       # The official GUI may already have committed an updated memory state.
       # Never restore stale files underneath it or restart the updater here.
       Put 'KeepFiles' '1'
-      throw ('卸载未完成，程序和 data 恢复资料已保留。后台若仍在收尾，请等待其正常结束后重试；请保持 Clash 运行并关闭其他设置对话框，不要删除 data 或强制终止尚未完成的保存。'+$_.Exception.Message)
+      $primary=$_.Exception;$uninstallClock.Stop();$knownLifecycle=$null;$execution=$null;$cursor=$primary
+      while($null -ne $cursor){if($null -eq $knownLifecycle -and $null -ne $cursor.Data['Lifecycle']){$knownLifecycle=$cursor.Data['Lifecycle']};if($null -eq $execution -and $null -ne $cursor.Data['Execution']){$execution=$cursor.Data['Execution']};$cursor=$cursor.InnerException}
+      $entry=[ordered]@{action='Uninstall';phase=$uninstallPhase;event='uninstall-failed';mode=if($null -ne $clashState){$clashState.mode}else{'undetermined'};startedAt=$uninstallStartedAt;elapsedMs=[long]$uninstallClock.ElapsedMilliseconds;error=$primary.Message.Substring(0,[math]::Min(16384,$primary.Message.Length));execution=$execution}
+      # A reload failure already has richer native details. Append context without
+      # replacing its original lifecycle-failure.json, even through a wrapper.
+      if($null -ne $knownLifecycle){$entry.event='uninstall-failure-summary';$entry['originalPhase']=$knownLifecycle.phase}
+      $logged=$true;try{Write-LifecycleLog $dataRoot $entry}catch{$logged=$false}
+      $location=Join-Path $dataRoot 'lifecycle-failure.json';$logNote=if($logged){'诊断记录：'+$location}else{'诊断记录写入失败，原始错误已保留；预期位置：'+$location}
+      $brief=$primary.Message.Substring(0,[math]::Min(400,$primary.Message.Length))
+      $failure=[InvalidOperationException]::new(('卸载未完成，程序和 data 恢复资料已保留。'+$logNote+'。请等待后台保存正常结束、确认 Clash 状态后重试，不要删除 data 或强制终止保存。具体原因：'+$brief),$primary)
+      $failure.Data['LifecycleFailure']=$true;$failure.Data['Lifecycle']=if($null -ne $knownLifecycle){$knownLifecycle}else{$entry}
+      throw $failure
     }
-    if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction Stop}
-    if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){throw '配置已清理，但启动任务未能删除；已保留 data，请重新运行卸载。'}
-    Remove-OwnedData $dataRoot -AllowLegacy
     $legacyParent=Full (Join-Path $env:ProgramData $product)
     if((Full $dataRoot) -eq (Full $legacyDataRoot) -and (Test-Path -LiteralPath $legacyParent) -and -not @(Get-ChildItem -LiteralPath $legacyParent -Force).Count){Remove-Item -LiteralPath $legacyParent -Force}
-    Put 'OK' '1';Put 'Message' '卸载完成，Clash 当前配置、设置排除项及运行内核已同步清理，已移除本工具的路由和启动任务。';exit 0
+    $message=if($clashState.mode -eq 'offline'){'卸载完成。Clash 已退出，已离线清理本工具的配置、排除网段、DNS 过滤、路由和启动任务。'}else{'卸载完成，Clash 当前配置、设置排除项及运行内核已同步清理，已移除本工具的路由和启动任务。'}
+    Put 'OK' '1';Put 'Message' $message;exit 0
   }
 } catch {Put 'OK' '0';Put 'Message' $_.Exception.Message;exit 1}

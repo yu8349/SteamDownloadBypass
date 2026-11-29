@@ -14,11 +14,17 @@
 !src/lifecycle.hpp
 !src/gui_sync.hpp
 !src/auto_sync.hpp
+!src/sync_projection.hpp
+!src/test_support.hpp
 !src/json.hpp
 !tests/
 !tests/Test-ReloadPipe.ps1
 !tests/test-reload-lifecycle.ps1
 !tests/test-run-capture.ps1
+!tests/native-tests.hpp
+!tests/test-sync-cache.cpp
+!tests/test-uninstall-modes.ps1
+!tests/test-release-cli.ps1
 !payload/
 !payload/Manage.ps1
 !payload/seed-domains.json
@@ -32,6 +38,7 @@
 !dist/SteamDownloadBypass-Setup-4.0.3-x64.exe
 !dist/SteamDownloadBypass-Setup-4.0.3-r2-x64.exe
 !dist/SteamDownloadBypass-Setup-4.0.3-r3-x64.exe
+!dist/SteamDownloadBypass-Setup-4.0.4-x64.exe
 !dist/SHA256SUMS-4.0.0.txt
 !dist/SHA256SUMS-4.0.1.txt
 !dist/SHA256SUMS-4.0.1-r2.txt
@@ -39,6 +46,7 @@
 !dist/SHA256SUMS-4.0.3.txt
 !dist/SHA256SUMS-4.0.3-r2.txt
 !dist/SHA256SUMS-4.0.3-r3.txt
+!dist/SHA256SUMS-4.0.4.txt
 !dist/SHA256SUMS.txt
 !dist/使用说明.txt
 !dist/使用说明-4.0.0.txt
@@ -48,5 +56,6 @@
 !dist/使用说明-4.0.3.txt
 !dist/使用说明-4.0.3-r2.txt
 !dist/使用说明-4.0.3-r3.txt
+!dist/使用说明-4.0.4.txt
 # ZIP archives remain local distribution artifacts and are never tracked.
 *.zip

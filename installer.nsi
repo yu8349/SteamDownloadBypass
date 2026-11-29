@@ -6,18 +6,18 @@
 !include "x64.nsh"
 !include "WinVer.nsh"
 Name "Steam 下载直连助手"
-OutFile "dist\SteamDownloadBypass-Setup-4.0.3-r3-x64.exe"
+OutFile "dist\SteamDownloadBypass-Setup-4.0.4-x64.exe"
 InstallDir "$PROGRAMFILES64\Steam Download Bypass"
 InstallDirRegKey HKCU "Software\SteamDownloadBypass" "InstallRoot"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.0.3.2"
+VIProductVersion "4.0.4.0"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.0.3 r3"
-VIAddVersionKey /LANG=2052 "ProductVersion" "4.0.3 r3"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.0.4"
+VIAddVersionKey /LANG=2052 "ProductVersion" "4.0.4"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase
@@ -42,7 +42,7 @@ Page custom PathsCreate PathsLeave
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\使用说明.txt"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "请保持 Clash Verge 运行并关闭已打开的设置弹窗。程序在后台导航并清理本工具排除项，不主动显示、恢复或激活 Clash 窗口。卸载会等待后台同步正常结束；请勿强制结束正在保存的进程。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Clash Verge 和它的内核完全退出时可离线卸载；仍运行时将在后台同步清理本工具排除项。请关闭已打开的设置弹窗，清理过程中不要启动或退出 Clash，也不要强制结束正在保存的进程。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
@@ -236,7 +236,7 @@ Section "安装"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\SteamDownloadBypass" "InstallRoot" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayName" "Steam 下载直连助手"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.3 r3"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.4"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
@@ -289,7 +289,7 @@ Function un.onInit
   FileClose $R9
 FunctionEnd
 Section "Uninstall"
-  DetailPrint "正在等待后台同步正常结束并清理 Clash 配置，请保持 Clash 运行，暂勿切换窗口或强制结束进程。"
+  DetailPrint "正在检查 Clash 状态，等待后台同步结束并清理配置；请勿中途启动、退出 Clash 或强制结束正在保存的进程。"
   nsExec::ExecToStack /TIMEOUT=900000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
