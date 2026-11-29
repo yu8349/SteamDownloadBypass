@@ -48,10 +48,11 @@ struct LiveSyncResult { bool dnsReloaded = false, tunUpdated = false; };
 // invalidates it, including a GUI reload that overwrites an in-memory filter.
 struct LiveSyncCache {
   fs::path source;
-  std::uint64_t sourceStamp = 0;
+  std::uint64_t sourceStamp = 0, sourceBytes = 0;
   DWORD serverPID = 0;
-  std::vector<std::string> domains;
-  bool initialized = false;
+  std::vector<std::string> domains,cidrs,verifiedExclusions;
+  std::uint64_t ownershipStamp=0,ownershipBytes=0;
+  bool initialized = false,enabled=false;
 };
 
 static J liveInputs(const fs::path& data);
@@ -59,10 +60,21 @@ static J liveInputs(const fs::path& data);
 static J captureLiveOwnership(const J& settings, const fs::path& data,
     const fs::path& sourcePath, const std::string& source, const J& currentTun) {
   auto file = data / L"live-ownership.json";
-  if (fs::exists(file)) return readJson(file);
+  if (fs::exists(file)) {
+    auto existing=readJson(file);
+    if(!existing.is_object()||!existing.contains("version")||!existing["version"].is_number_integer()||existing["version"]!=1 ||
+      (existing.contains("instanceId")&&(!existing["instanceId"].is_string()||existing["instanceId"]!=text(settings,"instanceId"))))
+      throw std::runtime_error("Live ownership record belongs to an unsupported or different installation");
+    for(auto key:{"baselineFilters","baselineExclusions","ownedDomains","ownedCidrs"}){
+      if(!existing.contains(key)||!existing[key].is_array())throw std::runtime_error("Malformed live ownership list");
+      for(const auto&value:existing[key])if(!value.is_string())throw std::runtime_error("Malformed live ownership item");
+    }
+    return existing;
+  }
   auto original = readJson(data / L"baseline.json");
   auto previous = liveInputs(data);
-  auto priorDomains = strings(previous["domains"]), priorCidrs = strings(previous["cidrs"]);
+  auto priorDomains = strings(previous.value("historicalDomains",previous["domains"])), priorCidrs = strings(previous.value("historicalCidrs",previous["cidrs"]));
+  priorDomains=together(priorDomains,{"*.lan","*.local","*.arpa","*.msftncsi.com","www.msftconnecttest.com"});
   const auto originalFilters = readList(text(original, "live"), "dns", "fake-ip-filter");
   const auto originalExclusions = together(readList(text(original, "base"), "tun", "route-exclude-address"),
     readList(text(original, "live"), "tun", "route-exclude-address"));
@@ -73,7 +85,7 @@ static J captureLiveOwnership(const J& settings, const fs::path& data,
   const auto baselineExclusions = together(originalExclusions, withoutOwned(together(
     readList(source, "tun", "route-exclude-address"),
     strings(currentTun.value("route-exclude-address", J::array()))), priorCidrs, originalExclusions));
-  J result = {{"version", 1},
+  J result = {{"version", 1}, {"instanceId",text(settings,"instanceId")},
     {"baselineFilters", baselineFilters}, {"baselineExclusions", baselineExclusions},
     {"ownedDomains", priorDomains}, {"ownedCidrs", priorCidrs}};
   writeJson(file, result);
@@ -82,23 +94,40 @@ static J captureLiveOwnership(const J& settings, const fs::path& data,
 
 static LiveSyncResult syncLiveConfiguration(const J& settings, const fs::path& data,
     const std::vector<std::string>& domains, const std::vector<std::string>& cidrs,
-    J config, bool removing, bool force, LiveSyncCache& cache) {
+    const J& observedConfig, bool removing, bool force, LiveSyncCache& cache,
+    const RpcOptions& configurationOptions = {}, bool flushDns = true) {
+  auto reads=configurationOptions;reads.ioTimeoutMs=6000;reads.connectTimeoutMs=6000;reads.diagnostic=nullptr;
   const auto sourcePath = runtimeConfigPath();
+  const auto fileStamp = stamp(sourcePath);
+  const auto fileBytes = fs::file_size(sourcePath);
+  const auto ownershipPath = data / L"live-ownership.json";
+  std::uint64_t ownershipStamp=0,ownershipBytes=0;
+  if(fs::is_regular_file(ownershipPath)){ownershipStamp=stamp(ownershipPath);ownershipBytes=fs::file_size(ownershipPath);}
+  // Only reuse a previously verified result. The caller has just read the live
+  // controller, and every metadata/input/core change falls through to full
+  // ownership, source, concurrency and post-write verification below.
+  if(!force&&!removing&&cache.initialized&&fileStamp&&ownershipStamp&&cache.source==sourcePath&&
+     cache.sourceStamp==fileStamp&&cache.sourceBytes==fileBytes&&cache.ownershipStamp==ownershipStamp&&cache.ownershipBytes==ownershipBytes&&
+     cache.serverPID==controllerPipeServerPID&&cache.domains==domains&&cache.cidrs==cidrs&&observedConfig.contains("tun")&&observedConfig["tun"].is_object()){
+    const auto&observedTun=observedConfig["tun"];
+    if(observedTun.contains("enable")&&observedTun["enable"].is_boolean()&&observedTun["enable"]==cache.enabled&&
+       observedTun.contains("route-exclude-address")&&observedTun["route-exclude-address"].is_array()){
+      const auto&values=observedTun["route-exclude-address"];bool same=values.size()==cache.verifiedExclusions.size();
+      for(size_t i=0;same&&i<values.size();++i)same=values[i].is_string()&&values[i].get_ref<const std::string&>()==cache.verifiedExclusions[i];
+      if(same)return {};
+    }
+  }
   const auto source = readFile(sourcePath);
+  if(stamp(sourcePath)!=fileStamp||fs::file_size(sourcePath)!=fileBytes)throw std::runtime_error("Runtime configuration edited while reading; retrying next cycle");
   requireBlacklist(source);
-  config = rpc("/configs");
+  auto config = rpc("/configs", "GET", nullptr, reads);
   if (!config.contains("tun") || !config["tun"].is_object() ||
       !config["tun"].contains("enable") || !config["tun"]["enable"].is_boolean())
     throw std::runtime_error("Mihomo /configs has no boolean tun.enable");
   const auto currentTun = config["tun"];
   const bool enabled = currentTun["enable"].get<bool>();
-  const auto ownershipPath = data / L"live-ownership.json";
   J ownership;
-  if (fs::exists(ownershipPath)) ownership = readJson(ownershipPath);
-  else {
-    if (removing) throw std::runtime_error("Live configuration ownership record is missing");
-    ownership = captureLiveOwnership(settings, data, sourcePath, source, currentTun);
-  }
+  ownership = captureLiveOwnership(settings, data, sourcePath, source, currentTun);
   const auto priorOwnership = ownership;
   const auto ownedDomains = together(strings(ownership["ownedDomains"]), domains);
   const auto ownedCidrs = together(strings(ownership["ownedCidrs"]), cidrs);
@@ -112,16 +141,20 @@ static LiveSyncResult syncLiveConfiguration(const J& settings, const fs::path& d
   // Save ownership before the first API write so rollback can always remove it.
   ownership["ownedDomains"] = ownedDomains;
   ownership["ownedCidrs"] = ownedCidrs;
+  ownership["instanceId"] = text(settings,"instanceId");
   ownership["runtimeConfigPath"] = utf8(sourcePath.wstring());
-  if (!fs::exists(ownershipPath) || ownership != priorOwnership) writeJson(ownershipPath, ownership);
-  const auto fileStamp = stamp(sourcePath);
+  if (ownership != priorOwnership) {
+    if(readJson(ownershipPath)!=priorOwnership)throw std::runtime_error("Live ownership changed concurrently before configuration update");
+    writeJson(ownershipPath, ownership);
+  }
   const bool needsDNS = force || !cache.initialized || cache.source != sourcePath ||
-    cache.sourceStamp != fileStamp || cache.serverPID != controllerPipeServerPID || cache.domains != domains;
+    cache.sourceStamp != fileStamp || cache.sourceBytes != fileBytes || cache.serverPID != controllerPipeServerPID || cache.domains != domains;
   LiveSyncResult result;
+  auto verifiedExclusions=strings(currentTun.value("route-exclude-address",J::array()));
   auto assertUnchanged = [&] {
     if (readFile(sourcePath) != source)
       throw std::runtime_error("Runtime configuration changed concurrently; retrying next cycle");
-    auto actual = rpc("/configs").value("tun", J::object());
+    auto actual = rpc("/configs", "GET", nullptr, reads).value("tun", J::object());
     if (!actual.contains("enable") || actual["enable"] != enabled)
       throw std::runtime_error("TUN state changed concurrently; retrying next cycle");
   };
@@ -132,22 +165,23 @@ static LiveSyncResult syncLiveConfiguration(const J& settings, const fs::path& d
     // Relative providers and SSH key aliases are unchanged and still resolved
     // under the same core home directory.  No SAFE_PATHS change is needed.
     assertUnchanged();
-    rpc("/configs", "PUT", {{"payload", payload}});
+    rpc("/configs", "PUT", {{"payload", payload}}, configurationOptions);
     result.dnsReloaded = true;
   } else if (unique(strings(currentTun.value("route-exclude-address", J::array())), true) !=
              unique(exclusions, true)) {
     // enable is not optional in mihomo's PATCH schema.  Omitting it disables TUN.
     assertUnchanged();
-    rpc("/configs", "PATCH", {{"tun", {{"enable", enabled}, {"route-exclude-address", exclusions}}}});
+    rpc("/configs", "PATCH", {{"tun", {{"enable", enabled}, {"route-exclude-address", exclusions}}}}, configurationOptions);
     result.tunUpdated = true;
   }
   if (result.dnsReloaded || result.tunUpdated) {
-    auto actual = rpc("/configs").value("tun", J::object());
+    auto actual = rpc("/configs", "GET", nullptr, reads).value("tun", J::object());
     if (!actual.contains("enable") || actual["enable"] != enabled ||
         unique(strings(actual.value("route-exclude-address", J::array())), true) != unique(exclusions, true))
       throw std::runtime_error("Mihomo did not apply the expected TUN exclusion list");
+    verifiedExclusions=strings(actual.value("route-exclude-address",J::array()));
   }
-  if (result.dnsReloaded) {
+  if (result.dnsReloaded && flushDns) {
     try { rpc("/cache/dns/flush", "POST"); } catch (...) {}
     // Steam must not reconnect using an old fake-IP cached by Windows.
     // Isolated API fixtures disable this without changing normal installation.
@@ -160,7 +194,12 @@ static LiveSyncResult syncLiveConfiguration(const J& settings, const fs::path& d
       }
     }
   }
-  cache = {sourcePath, fileStamp, controllerPipeServerPID, domains, true};
+  auto savedOwnershipStamp=stamp(ownershipPath),savedOwnershipBytes=fs::file_size(ownershipPath);
+  if(readJson(ownershipPath)!=ownership||stamp(ownershipPath)!=savedOwnershipStamp||fs::file_size(ownershipPath)!=savedOwnershipBytes)
+    throw std::runtime_error("Live ownership changed during configuration verification");
+  cache.source=sourcePath;cache.sourceStamp=fileStamp;cache.sourceBytes=fileBytes;cache.serverPID=controllerPipeServerPID;
+  cache.domains=domains;cache.cidrs=cidrs;cache.verifiedExclusions=std::move(verifiedExclusions);cache.enabled=enabled;
+  cache.ownershipStamp=savedOwnershipStamp;cache.ownershipBytes=savedOwnershipBytes;cache.initialized=true;
   return result;
 }
 
@@ -171,7 +210,10 @@ static J liveInputs(const fs::path& data) {
   auto domains = strings(state.value("seedDomains", J::array()));
   auto learned = state.value("learnedDomains", J::object());
   for (auto i = learned.begin(); i != learned.end(); ++i) domains.push_back(i.key());
-  return {{"domains", unique(domains)}, {"cidrs", state.value("managedCidrs", manifest["cidrs"])}};
+  auto activeCidrs=state.value("managedCidrs",manifest["cidrs"]);
+  auto domainHistory=together(together(strings(manifest.value("domains",J::array())),domains),strings(state.value("managedDomainsHistory",J::array())));
+  auto cidrHistory=together(together(strings(manifest.value("cidrs",J::array())),strings(activeCidrs)),strings(state.value("managedCidrsHistory",J::array())));
+  return {{"domains", unique(domains)}, {"cidrs", activeCidrs},{"historicalDomains",domainHistory},{"historicalCidrs",cidrHistory}};
 }
 
 static J snapshotLiveConfiguration(const J& settings) {
@@ -190,11 +232,12 @@ static J snapshotLiveConfiguration(const J& settings) {
     {"capturedAt", iso()}};
 }
 
-static void restoreLiveConfiguration(const J& snapshot) {
+static void restoreLiveConfiguration(const J& snapshot,const RpcOptions& configurationOptions = {},bool flushDns = true) {
   if (number(snapshot, "version") != 1) throw std::runtime_error("Unsupported live snapshot");
   const auto settings = snapshot.at("settings");
   configureController(settings);
-  auto controller = readController();
+  auto reads=configurationOptions;reads.ioTimeoutMs=6000;reads.connectTimeoutMs=6000;reads.diagnostic=nullptr;
+  auto controller = readController(reads);
   auto sourcePath = runtimeConfigPath();
   auto source = readFile(sourcePath);
   requireBlacklist(source);
@@ -209,15 +252,15 @@ static void restoreLiveConfiguration(const J& snapshot) {
     strings(snapshot["exclusions"])), strings(snapshot["exclusions"]));
   auto payload = patchTunEnabled(patchList(patchList(source, "dns", "fake-ip-filter", filters),
     "tun", "route-exclude-address", exclusions), enabled);
-  if (readFile(sourcePath) != source || rpc("/configs").value("tun", J::object()).value("enable", !enabled) != enabled)
+  if (readFile(sourcePath) != source || rpc("/configs", "GET", nullptr, reads).value("tun", J::object()).value("enable", !enabled) != enabled)
     throw std::runtime_error("Configuration changed while restoring upgrade snapshot");
-  rpc("/configs", "PUT", {{"payload", payload}});
-  auto actual = rpc("/configs").value("tun", J::object());
+  rpc("/configs", "PUT", {{"payload", payload}}, configurationOptions);
+  auto actual = rpc("/configs", "GET", nullptr, reads).value("tun", J::object());
   if (actual.value("enable", !enabled) != enabled ||
       unique(strings(actual.value("route-exclude-address", J::array())), true) != unique(exclusions, true))
     throw std::runtime_error("Upgrade live snapshot could not be verified");
-  try { rpc("/cache/dns/flush", "POST"); } catch (...) {}
-  if (settings.value("flushSystemDns", true)) {
+  if(flushDns)try { rpc("/cache/dns/flush", "POST"); } catch (...) {}
+  if (flushDns&&settings.value("flushSystemDns", true)) {
     auto dll = LoadLibraryW(L"dnsapi.dll");
     if (dll) {
       auto flush = reinterpret_cast<BOOL(WINAPI*)()>(GetProcAddress(dll, "DnsFlushResolverCache"));

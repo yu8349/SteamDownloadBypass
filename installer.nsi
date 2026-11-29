@@ -6,17 +6,18 @@
 !include "x64.nsh"
 !include "WinVer.nsh"
 Name "Steam 下载直连助手"
-OutFile "dist\SteamDownloadBypass-Setup-4.1.0-x64.exe"
+OutFile "dist\SteamDownloadBypass-Setup-4.2.0-x64.exe"
 InstallDir "$PROGRAMFILES64\Steam Download Bypass"
 InstallDirRegKey HKCU "Software\SteamDownloadBypass" "InstallRoot"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.1.0.0"
+VIProductVersion "4.2.0.0"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.1.0"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.2.0"
+VIAddVersionKey /LANG=2052 "ProductVersion" "4.2.0"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase
@@ -50,6 +51,7 @@ Page custom PathsCreate PathsLeave
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\使用说明.txt"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !insertmacro MUI_PAGE_FINISH
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Clash Verge 和它的内核完全退出时可离线卸载；仍运行时将在后台同步清理本工具排除项。请关闭设置弹窗，清理过程中不要启动或退出 Clash，也不要强制结束正在保存的进程。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
@@ -95,7 +97,7 @@ Function RestorePreviousInstallation
   SetOutPath "$PLUGINSDIR"
   Call SaveOptions
   Call EmptyResult
-  nsExec::ExecToStack /TIMEOUT=180000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action RollbackUpgrade -InstallRoot "$INSTDIR" -Options "$OptionsFile" -UpgradeBackup "$UpgradeBackup" -Result "$ResultFile"'
+  nsExec::ExecToStack /TIMEOUT=600000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action RollbackUpgrade -InstallRoot "$INSTDIR" -Options "$OptionsFile" -UpgradeBackup "$UpgradeBackup" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $UpgradeRollbackOK $ResultFile "Result" "OK"
@@ -243,7 +245,7 @@ Function PathsCreate
   ${NSD_CreateBrowseButton} 86% 92u 14% 14u "浏览..."
   Pop $R0
   ${NSD_OnClick} $R0 BrowseCore
-  ${NSD_CreateLabel} 0 120u 100% 30u "安装后会为当前账户创建登录启动任务。$\r$\n请先运行一次 Clash Verge Rev，并使用同一个管理员账户安装。"
+  ${NSD_CreateLabel} 0 120u 100% 30u "安装后会为当前账户创建登录启动任务。$\r$\n请保持 Clash 运行并关闭设置弹窗；可保持后台或最小化状态，使用同一个管理员账户安装。"
   Pop $R0
   nsDialogs::Show
 FunctionEnd
@@ -275,7 +277,8 @@ Function ValidatePaths
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"
-  ${If} $R2 != "1"
+  ${If} $R0 != "0"
+  ${OrIf} $R2 != "1"
     ReadINIStr $R3 $ResultFile "Result" "Message"
     ${If} $R3 == ""
       StrCpy $R3 "无法完成安装检查，请确认路径和管理员权限。"
@@ -307,7 +310,7 @@ Section "安装"
   ; PrepareUpgrade creates a complete backup before any installed file is
   ; overwritten and stops the old worker so its executable is not locked.
   Call EmptyResult
-  nsExec::ExecToStack /TIMEOUT=180000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action PrepareUpgrade -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
+  nsExec::ExecToStack /TIMEOUT=600000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action PrepareUpgrade -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $UpgradeBackup $ResultFile "Result" "UpgradeBackup"
@@ -340,7 +343,7 @@ Section "安装"
     Abort
   ${EndIf}
   Call EmptyResult
-  nsExec::ExecToStack /TIMEOUT=180000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" $UpgradeSwitch -Result "$ResultFile"'
+  nsExec::ExecToStack /TIMEOUT=600000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" $UpgradeSwitch -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"
@@ -354,7 +357,7 @@ Section "安装"
   ClearErrors
   WriteRegStr HKCU "Software\SteamDownloadBypass" "InstallRoot" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayName" "Steam 下载直连助手"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.1.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.2.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
@@ -410,6 +413,12 @@ Function .onInstFailed
   ${EndIf}
 FunctionEnd
 Function un.onInit
+  System::Call 'kernel32::CreateMutexW(p 0,i 0,w "Local\SteamDownloadBypassInstaller") p .r0 ?e'
+  Pop $R1
+  ${If} $R1 == 183
+    MessageBox MB_ICONSTOP "另一个安装或卸载程序正在运行。"
+    Abort
+  ${EndIf}
   SetRegView 64
   SetShellVarContext current
   StrCpy $PowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
@@ -420,11 +429,13 @@ Function un.onInit
   FileClose $R9
 FunctionEnd
 Section "Uninstall"
-  nsExec::ExecToStack /TIMEOUT=120000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
+  DetailPrint "正在检查 Clash 状态，等待后台同步结束并清理配置；请勿中途启动、退出 Clash 或强制结束正在保存的进程。"
+  nsExec::ExecToStack /TIMEOUT=900000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"
-  ${If} $R2 != "1"
+  ${If} $R0 != "0"
+  ${OrIf} $R2 != "1"
     ReadINIStr $R3 $ResultFile "Result" "Message"
     !insertmacro WriteErrorToStderr
     IfSilent +2

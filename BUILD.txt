@@ -1,32 +1,100 @@
-Steam Download Bypass 4.1.0 - source build
+Steam Download Bypass 4.2.0 - integrated source build
 
 Build on Windows x64 with a MinGW-w64 C++17 compiler and NSIS 3.x.
-The release was built with GCC 16.1 and NSIS 3.11.
+The prior validated toolchain was GCC 16.1 and NSIS 3.11; final 4.2.0 hashes,
+version resources and tests are recorded in TESTING.md after verification.
 
-1. Put g++ on PATH, or provide its path with -Cxx.
-2. Set NSIS_ROOT to your NSIS directory.
-3. Run: powershell -ExecutionPolicy Bypass -File build.ps1
+Release build:
+  powershell -ExecutionPolicy Bypass -File build.ps1 -Cxx <g++.exe> -NsisRoot <NSIS>
 
-The build creates payload/SteamDownloadBypass.exe and then the standard NSIS
-setup executable in dist. The installer embeds only the explicitly listed
-payload files. It does not embed local settings, logs, states or tests.
+This compiles payload/SteamDownloadBypass.exe without SDB_TEST_BUILD, builds
+SteamDownloadBypass-Setup-4.2.0-x64.exe and writes independently named 4.2.0
+source, uninstall-repair and share archives, guides and SHA256SUMS. Historical
+setup EXEs and versioned guides/checksums are preserved, not rebuilt in place.
+-PackageOnly packages frozen release outputs without recompiling. Do not use
+it before the matching native payload and Setup have been built and reviewed.
 
---self-test runs the native regression tests without loading a user's settings.
-The bundled json.hpp is nlohmann/json 3.12.0; see ThirdPartyNotices.txt.
+Test build only:
+  powershell -ExecutionPolicy Bypass -File build.ps1 -TestBuild -Cxx <g++.exe>
 
-This source archive intentionally excludes build tools, local test records,
-learned IP addresses, personal subscriptions and installed runtime data.
+-TestBuild defines SDB_TEST_BUILD and writes only:
+  tests/build/SteamDownloadBypass-tests.exe
+It returns before NSIS lookup or release packaging; it does not overwrite the
+production native file, create the setup or run tests. It cannot be combined
+with -PackageOnly. Capture test-process output and wait for its real exit code;
+a GUI-subsystem process launch alone does not establish a completed test.
 
-Controller compatibility: Windows named pipes are probed for the current user.
-The installer requires a running, reachable mihomo API before changing files.
-The worker preserves provider and SSH resource paths in service runtime YAML.
-Runtime data remains in the selected installation directory\data.
-Cross-version compatibility must be validated against a running client; the
-version number alone does not establish a compatible control interface.
+FakeNet, legacy/native regressions and development-only commands are excluded
+from production builds. The production configuration projections, automatic
+GUI synchronization, controller compatibility, diagnostics, ownership guards
+and offline verifier remain. Unknown or disabled arguments must fail before
+worker construction. SDB_GUI_DIAGNOSTICS was already excluded by older builds;
+it is not a newly measured 4.2.0 size or memory improvement.
 
-In-place updates support existing 4.0/4.1 installations owned by the same
-Windows account in the same installation directory, with data under data/.
-The installer stops the old task and preserves its data and original baseline.
-Transactional upgrade backups and a recovery entry point are stored under
-upgrade-backups/. Older ProgramData layouts and 3.1 require uninstall first.
-Upgrade backup/recovery artifacts are private runtime files, never distributable.
+The normal worker build uses:
+  -std=c++17 -Os -DNDEBUG -s -static -municode -mwindows
+  -liphlpapi -lws2_32 -lshell32 -lole32 -loleaut32 -luuid -ladvapi32
+The test build adds -DSDB_TEST_BUILD. Production must not carry that macro.
+
+Source and package boundaries:
+- Explicit sourceEntries in build.ps1 whitelist all public source, controller
+  compatibility headers, GUI/cache/lifecycle logic, build/docs and portable
+  regression source. Do not replace the whitelist with recursive directory ZIPs.
+- Setup embeds only declared payload files. It does not embed source tests,
+  compiler tools, live configuration, installed data or local benchmark files.
+- Repair ZIP contains only production SteamDownloadBypass.exe, Manage.ps1 and
+  UNINSTALL-REPAIR.md. Replace the native program and manager together.
+- Share ZIP contains the versioned Setup, Source ZIP, Repair ZIP, guide and
+  SHA256SUMS. No installed data, upgrade backups or personal configuration.
+- ZIPs remain local distribution artifacts and are never tracked by Git.
+The bundled nlohmann/json version is 3.12.0; see ThirdPartyNotices.txt.
+
+Integrated behavior:
+- Discover the current account's legacy fixed, service and ordinary-mode pipes;
+  probe the real controller before applying changes. Keep per-user ownership
+  and default-profile GUI checks, never use an arbitrary discovered controller.
+- Build reload payloads from actual service/runtime configuration, preserve
+  provider/resource paths and tun.enable. Do not write service runtime YAML or
+  broaden SAFE_PATHS. Tests must use random private pipes/ports and TUN=false.
+- Keep background/minimized/tray GUI state/focus protection and pending-Save
+  evidence. A child exit is not proof that an accepted official Save completed.
+- Refresh exclusion caches on metadata/content inputs changing; caches do not
+  replace the helper's full before-Save reread and final verification.
+- Retain bounded 120-second full-configuration refresh and optional 6-second
+  DNS flush. The manager allows 150 seconds for that operation, preserving
+  original diagnostics. Do not automatically resend the same accepted PUT.
+- Installation requires a running reachable Clash client. Upgrades preserve
+  learned IPs, state, instance identity, original baseline and owned backups.
+- Uninstall checks real client/core process state. Offline removal is allowed
+  only when both exited; minimized or tray-hidden is still online. Unknown
+  process state or a detected restart preserves recovery data. Never start,
+  activate or terminate Clash merely to complete uninstall.
+- Cooperative stop allows 100 seconds; GUI sync/restore allows 120 seconds.
+  NSIS PrepareUpgrade/Install/RollbackUpgrade allow 600 seconds and Uninstall
+  allows 900 seconds. Normal completion proceeds immediately.
+- The manager first stops owned writers, then applies ownership-based removal.
+  Online removal verifies GUI/files/core; offline verifies exact files/routes.
+  Preserve baseline and later user changes, unrelated rules and unknown backups.
+
+Do not run tests against a user's active Clash controller, mutate its GUI or
+routes, start an installed worker or invoke the real setup/uninstaller as part
+of this development validation. Actual install/upgrade/uninstall remains manual.
+4.2.0 CPU/memory has not been measured; older figures or file-size changes are
+not evidence of current working-set or CPU improvements.
+
+Optional independent-core regression source tests/test-real-cores.cjs requires
+Node.js and explicit paths to the two core binaries plus a new private output
+directory. It uses private diagnostic pipes and loopback DNS with TUN disabled;
+it does not validate a live client's GUI, system routes or real Steam download.
+Node.js is a test dependency only, not an installed program requirement.
+
+Final native is 1768960 bytes, SHA256 FA104E03BD69630D343AC6700DEAD3CCB15BA9C8B89EB17D1B90EBEB82BFD5D8.
+Test native is 1939456 bytes, SHA256 D01B5167A214AF9609507B287EF9AABDCFE9894D53D3F438393F6BA6B8BDE1C3.
+Manage is 79947 bytes, SHA256 679592FA828BF2DFB0DC735A87DFA427798F4585BB213D13DB7BB9C0B136440B.
+Setup is 686808 bytes, version 4.2.0.0, SHA256 B1B3867A7AD9F9D4E8F936915C9B898AB5CAE33C33164835D0E659F04C207B06.
+Native checks: legacy86/offline12/policy16/controller60/integration24; cache24;
+release CLI20; upgrade42 and uninstall/stop58 on both PS5.1 and PS7; manager
+reload10/capture6; eight private-pipe cases including the full 120s deadline;
+independent mihomo 1.19.19 and 1.19.33 isolated DNS/config tests passed.
+Package manifests, static NSIS extraction and preserved historical artifacts
+must be checked after packaging. See TESTING.md for the exact validation scope.
