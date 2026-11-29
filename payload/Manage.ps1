@@ -75,14 +75,82 @@ function Apply-Inputs([string]$base,$before,$after,[switch]$SkipMissing){
   try {foreach($key in @('script','base','live')){if($SkipMissing -and -not (Test-Path -LiteralPath $paths[$key])){continue};if($before[$key] -ne $after.$key){if([IO.File]::ReadAllText($paths[$key]) -ne $before[$key]){throw 'Clash 配置在安装期间发生变化，请重试。'};Atomic $paths[$key] $after.$key;$written+=@($key)}}}
   catch {foreach($key in $written){if([IO.File]::ReadAllText($paths[$key]) -eq $after.$key){Atomic $paths[$key] $before[$key]}};throw}
 }
+function Get-OwnedProcesses($record){
+  $ownedExe=Full $record.executable;$ownedData=Full $record.dataRoot
+  $escapedData=[regex]::Escape($ownedData)
+  $dataToken=if($ownedData -match '\s'){'"'+$escapedData+'"'}else{'(?:"'+$escapedData+'"|'+$escapedData+')'}
+  $dataArgument='(?i)(?:^|\s)--dir\s+'+$dataToken+'(?=\s|$)'
+  $commandPrefix='(?i)^\s*(?:"[^"]+"|\S+)\s+'
+  $exactDirectory='--dir\s+'+$dataToken+'\s*$'
+  foreach($process in @(Get-CimInstance Win32_Process -Filter "Name='SteamDownloadBypass.exe'" -OperationTimeoutSec 5 -ErrorAction Stop)){
+    if(-not $process.ExecutablePath -or -not $process.CommandLine){continue}
+    if((Full $process.ExecutablePath) -ne $ownedExe -or $process.CommandLine -notmatch $dataArgument){continue}
+    $role=if($process.CommandLine -match ($commandPrefix+$exactDirectory)){'worker'}elseif($process.CommandLine -match ($commandPrefix+'--sync-managed-ui\s+'+$exactDirectory)){'helper'}else{'other'}
+    [pscustomobject]@{ProcessId=[long]$process.ProcessId;Role=$role}
+  }
+}
+function Read-WorkerControl($record){
+  $controlPath=Join-Path (Full $record.dataRoot) 'worker-control.json'
+  if(-not (Test-Path -LiteralPath $controlPath)){return $null}
+  Ensure-NoLinks $controlPath
+  if(-not (Test-Path -LiteralPath $controlPath -PathType Leaf)){throw '后台控制记录不是普通文件，已保留数据。'}
+  try{$control=Json $controlPath}catch{throw '后台控制记录无法读取，未强制结束进程，已保留数据。'}
+  if(($control.protocol -isnot [int] -and $control.protocol -isnot [long]) -or $control.protocol -ne 1){throw '后台停止协议不受支持，未强制结束进程，已保留数据。'}
+  if($control.instanceId -isnot [string] -or $control.instanceId -cne $record.instanceId){throw '后台控制记录的安装实例不匹配，已停止清理并保留数据。'}
+  if(($control.pid -isnot [int] -and $control.pid -isnot [long]) -or $control.pid -le 0 -or $control.pid -gt [uint32]::MaxValue){throw '后台控制记录的进程编号无效，已保留数据。'}
+  return $control
+}
+function Stop-ElapsedMilliseconds([long]$started){return [math]::Floor(1000.0*([Diagnostics.Stopwatch]::GetTimestamp()-$started)/[Diagnostics.Stopwatch]::Frequency)}
+function Wait-StopPoll {Start-Sleep -Milliseconds 200}
 function Stop-OwnedTask($record,[switch]$Disable){
+  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.1-r4','4.0.2','4.0.3')){throw '此管理器不支持该安装版本的停止协议，未修改任务或配置。'}
   $task=Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue
-  if($task){if(@($task.Actions).Count -ne 1 -or (Full $task.Actions[0].Execute) -ne (Full $record.executable) -or $task.Actions[0].Arguments -ne ('--dir "'+$record.dataRoot+'"')){throw '同名计划任务属于其他程序，已停止操作。'};if($Disable){Disable-ScheduledTask -TaskName $record.taskName|Out-Null};Stop-ScheduledTask -TaskName $record.taskName}
-  $processes=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -eq $record.executable -and $_.CommandLine -and $_.CommandLine.Contains($record.dataRoot)})
-  foreach($p in $processes){Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue}
-  if(@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -eq $record.executable -and $_.CommandLine -and $_.CommandLine.Contains($record.dataRoot)}).Count){throw '后台更新程序未能停止，未继续修改配置。'}
+  if($task -and (@($task.Actions).Count -ne 1 -or (Full $task.Actions[0].Execute) -ne (Full $record.executable) -or $task.Actions[0].Arguments -ne ('--dir "'+$record.dataRoot+'"'))){throw '同名计划任务属于其他程序，已停止操作。'}
+  if($task -and $Disable){Disable-ScheduledTask -TaskName $record.taskName -ErrorAction Stop|Out-Null}
+  $stopPath=Join-Path (Full $record.dataRoot) 'stop.request'
+  Ensure-NoLinks $stopPath
+  if((Test-Path -LiteralPath $stopPath) -and -not (Test-Path -LiteralPath $stopPath -PathType Leaf)){throw '后台停止标记不是普通文件，已保留数据。'}
+  Save $stopPath @{protocol=1;instanceId=$record.instanceId;requestedAtUtc=[DateTime]::UtcNow.ToString('o')}
+  $processes=@(Get-OwnedProcesses $record)
+  $control=Read-WorkerControl $record
+  if($null -ne $control){
+    # A cooperative worker settles its owned GUI child before exiting. Never terminate
+    # either process here: an accepted official Save may still be committing.
+    $started=[Diagnostics.Stopwatch]::GetTimestamp()
+    while($true){
+      if(-not $processes.Count){return}
+      if(@($processes|Where-Object {$_.Role -eq 'other'}).Count){throw '存在未识别的自有后台命令，未强制结束进程，已保留数据。'}
+      $workers=@($processes|Where-Object {$_.Role -eq 'worker'})
+      if($workers.Count -gt 1 -or ($workers.Count -eq 1 -and $workers[0].ProcessId -ne [long]$control.pid)){throw '控制记录与正在运行的后台进程不匹配，未强制结束进程，已保留数据。'}
+      if((Stop-ElapsedMilliseconds $started) -ge 100000){throw '后台更新或界面保存仍未结束，已停止卸载并保留程序和 data；请等待其正常完成后重试，不要强制终止保存。'}
+      Wait-StopPoll
+      $processes=@(Get-OwnedProcesses $record)
+      $control=Read-WorkerControl $record
+      if($null -eq $control -and $processes.Count){throw '等待期间后台控制记录消失，未强制结束进程，已保留数据。'}
+    }
+  }
+  if(-not $processes.Count){
+    # The marker also prevents a queued cooperative launch from becoming a new writer.
+    if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.2')){return}
+  }
+  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.2')){throw '后台停止协议记录缺失，未强制结束进程，已保留数据。'}
+  if(@($processes|Where-Object {$_.Role -ne 'worker'}).Count){throw '旧版控制记录缺失但仍有界面子进程或未知命令，未强制结束进程，已保留数据。'}
+  # Only known legacy workers without a GUI child use their original stop path.
+  # Recheck the marker protocol before falling back, in case a cooperative launch began.
+  if(Test-Path -LiteralPath (Join-Path (Full $record.dataRoot) 'worker-control.json')){throw '后台停止协议在检查期间出现变化，已保留数据，请重试。'}
+  if($task){Stop-ScheduledTask -TaskName $record.taskName -ErrorAction Stop}
+  foreach($process in @(Get-OwnedProcesses $record)){
+    if($process.Role -ne 'worker'){throw '旧版停止期间出现界面子进程或未知命令，未继续强制结束进程。'}
+    Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+  }
+  if(@(Get-OwnedProcesses $record).Count){throw '后台更新程序未能停止，未继续修改配置，已保留数据。'}
 }
 function Start-OwnedTask($record){
+  Assert-DataRoot $record.dataRoot -AllowLegacy
+  $stopPath=Join-Path (Full $record.dataRoot) 'stop.request'
+  Ensure-NoLinks $stopPath
+  if(Test-Path -LiteralPath $stopPath){if(-not (Test-Path -LiteralPath $stopPath -PathType Leaf)){throw '后台停止标记不是普通文件，未重新启动任务。'};Remove-Item -LiteralPath $stopPath -Force -ErrorAction Stop}
   $action=New-ScheduledTaskAction -Execute $record.executable -Argument ('--dir "'+$record.dataRoot+'"') -WorkingDirectory $record.installRoot
   $trigger=New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
   $principal=New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
@@ -98,7 +166,7 @@ function Assert-UiState($value){
   }
 }
 function Assert-StandardClashBase([string]$candidate){
-  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.2 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
+  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.3 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
 }
 function Validate-Paths {
   $script:base=Full (Ini 'ClashBase');$script:steamDir=Full (Ini 'SteamDir');$script:core=Full (Ini 'Core');$script:pipe=Ini 'Pipe' 'verge-mihomo'
@@ -145,9 +213,9 @@ try {
     $current=Read-Inputs $base
     if(-not $existing -and $current.script -match 'BEGIN STEAM TUN BYPASS|BEGIN STEAM DOWNLOAD BYPASS'){throw '检测到其他版本正在管理此配置，已取消安装。'}
     $exe=Join-Path $InstallRoot 'SteamDownloadBypass.exe';$instance=if($existing){$existing.instanceId}else{[guid]::NewGuid().ToString()}
-    $record=[pscustomobject]@{productId=$productId;version='4.0.2';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
+    $record=[pscustomobject]@{productId=$productId;version='4.0.3';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
     $validator=Join-Path $InstallRoot 'MihomoValidator.exe'
-    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.2'}
+    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.3'}
     $beforeChanged=$false;$createdTask=$false;$createdData=$false
     try {
       Assert-DataRoot $dataRoot
@@ -200,15 +268,15 @@ try {
     $dataRoot=Full $record.dataRoot
     Ensure-NoLinks $InstallRoot;Ensure-NoLinks $dataRoot;Ensure-NoLinks $record.base
     $settings=Json (Join-Path $dataRoot 'settings.json')
-    Save (Join-Path $dataRoot 'uninstall-ui-check-input.json') @{base=$record.base;pipeName=$settings.pipeName}
-    Run $record.executable @('--check-clash-ui',(Join-Path $dataRoot 'uninstall-ui-check-input.json'),(Join-Path $dataRoot 'uninstall-ui-check-output.json')) 15000|Out-Null
-    $uiReady=Json (Join-Path $dataRoot 'uninstall-ui-check-output.json')
-    if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始卸载：请保持当前账户的 Clash 运行，并关闭其设置对话框后重试。'}
-    Assert-UiState $uiReady
-    # Suspend the owned task before taking the final ownership/config snapshot.
-    # A canceled cleanup must not allow it to add entries again at next logon.
-    Stop-OwnedTask $record -Disable
     try {
+      # Stop new writers and let any accepted GUI Save settle before inspecting
+      # the interface or reading final ownership/configuration snapshots.
+      Stop-OwnedTask $record -Disable
+      Save (Join-Path $dataRoot 'uninstall-ui-check-input.json') @{base=$record.base;pipeName=$settings.pipeName;dataRoot=$dataRoot;instanceId=$record.instanceId}
+      Run $record.executable @('--check-clash-ui',(Join-Path $dataRoot 'uninstall-ui-check-input.json'),(Join-Path $dataRoot 'uninstall-ui-check-output.json')) 15000|Out-Null
+      $uiReady=Json (Join-Path $dataRoot 'uninstall-ui-check-output.json')
+      if($uiReady.ready -isnot [bool] -or -not $uiReady.ready){throw '未开始清理配置：请保持当前账户的 Clash 运行，并关闭其设置对话框后重试。'}
+      Assert-UiState $uiReady
       $baseline=Json (Join-Path $dataRoot 'baseline.json');$current=Read-Inputs $record.base $baseline
       $manifest=Json (Join-Path $dataRoot 'manifest.json')
       $state=if(Test-Path -LiteralPath (Join-Path $dataRoot 'state.json')){Json (Join-Path $dataRoot 'state.json')}else{[pscustomobject]@{}}
@@ -241,7 +309,7 @@ try {
       # The official GUI may already have committed an updated memory state.
       # Never restore stale files underneath it or restart the updater here.
       Put 'KeepFiles' '1'
-      throw ('卸载未完成，后台任务已停止并停用，程序和 data 恢复资料已保留。请保持 Clash Verge 运行、关闭其他对话框后重新运行卸载；不要直接删除 data。'+$_.Exception.Message)
+      throw ('卸载未完成，程序和 data 恢复资料已保留。后台若仍在收尾，请等待其正常结束后重试；请保持 Clash 运行并关闭其他设置对话框，不要删除 data 或强制终止尚未完成的保存。'+$_.Exception.Message)
     }
     if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction Stop}
     if(Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue){throw '配置已清理，但启动任务未能删除；已保留 data，请重新运行卸载。'}

@@ -6,18 +6,18 @@
 !include "x64.nsh"
 !include "WinVer.nsh"
 Name "Steam 下载直连助手"
-OutFile "dist\SteamDownloadBypass-Setup-4.0.2-x64.exe"
+OutFile "dist\SteamDownloadBypass-Setup-4.0.3-x64.exe"
 InstallDir "$PROGRAMFILES64\Steam Download Bypass"
 InstallDirRegKey HKCU "Software\SteamDownloadBypass" "InstallRoot"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.0.2.0"
+VIProductVersion "4.0.3.0"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.0.2"
-VIAddVersionKey /LANG=2052 "ProductVersion" "4.0.2"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.0.3"
+VIAddVersionKey /LANG=2052 "ProductVersion" "4.0.3"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase
@@ -42,7 +42,7 @@ Page custom PathsCreate PathsLeave
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\使用说明.txt"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "请保持 Clash Verge 运行，并关闭已打开的设置对话框。支持后台、最小化和普通托盘隐藏；同步期间暂勿切换窗口或操作 Clash。卸载会同步清理本工具的排除项，无需重启，保留其他规则。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "请先将 Clash Verge 主窗口切到“设置”页面，不要打开 TUN 设置弹窗，再按需最小化或收至托盘。卸载会先等待后台同步正常结束，再清理本工具排除项。同步期间暂勿切换窗口或强制结束进程。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
@@ -151,7 +151,7 @@ Function PathsCreate
   ${NSD_CreateBrowseButton} 86% 92u 14% 14u "浏览..."
   Pop $R0
   ${NSD_OnClick} $R0 BrowseCore
-  ${NSD_CreateLabel} 0 120u 100% 30u "安装后会为当前账户创建登录启动任务。$\r$\n请打开 Clash 主窗口并关闭其设置对话框，使用同一个管理员账户安装。"
+  ${NSD_CreateLabel} 0 120u 100% 30u "安装后会为当前账户创建登录启动任务。$\r$\n请先将 Clash 主窗口切到设置页，不打开 TUN 弹窗；再按需隐藏，使用同一个管理员账户安装。"
   Pop $R0
   nsDialogs::Show
 FunctionEnd
@@ -220,7 +220,7 @@ Section "安装"
   File "payload\ThirdPartyNotices.txt"
   File "payload\使用说明.txt"
   Call EmptyResult
-  nsExec::ExecToStack /TIMEOUT=120000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
+  nsExec::ExecToStack /TIMEOUT=300000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"
@@ -236,7 +236,7 @@ Section "安装"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\SteamDownloadBypass" "InstallRoot" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayName" "Steam 下载直连助手"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.2"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.3"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
@@ -289,8 +289,8 @@ Function un.onInit
   FileClose $R9
 FunctionEnd
 Section "Uninstall"
-  DetailPrint "正在同步清理 Clash 设置和当前配置，请保持 Clash 运行，暂勿操作其界面。"
-  nsExec::ExecToStack /TIMEOUT=300000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
+  DetailPrint "正在等待后台同步正常结束并清理 Clash 配置，请保持 Clash 运行，暂勿切换窗口或强制结束进程。"
+  nsExec::ExecToStack /TIMEOUT=600000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"

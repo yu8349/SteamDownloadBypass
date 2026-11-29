@@ -1,6 +1,7 @@
 #pragma once
 
-// This helper runs only during removal.  It submits the exclusion list through
+// These short-lived helpers run during removal or managed-list reconciliation.
+// They submit the exclusion list through
 // Clash Verge's own TUN editor so Config::clash and Config::runtime are updated
 // together with the files and core.  There is no process injection, developer
 // endpoint, background UI watcher, or private application protocol here.
@@ -64,6 +65,33 @@ static bool parse(const std::string&s,std::vector<std::string>&out){
 static std::set<std::string>canonicalSet(const std::vector<std::string>&items){std::set<std::string>out;for(auto&s:items){auto c=canonical(s);if(c.empty())throw std::runtime_error("Clash UI synchronization: invalid CIDR in removal ownership");out.insert(c);}return out;}
 static std::vector<std::string>filtered(const std::vector<std::string>&before,const std::vector<std::string>&owned,const std::vector<std::string>&protect){auto remove=canonicalSet(owned),keep=canonicalSet(protect);std::vector<std::string>out;for(auto&s:before){auto c=canonical(s);if(!remove.count(c)||keep.count(c))out.push_back(s);}return out;}
 static std::string listText(const std::vector<std::string>&items){std::string out;for(auto&s:items){if(!out.empty())out+=",";out+=s;}return out;}
+// History identifies what this installation may remove; only the active list
+// identifies what to add. Baseline entries are protected where they still
+// exist, rather than resurrected merely because they appeared in a backup.
+static std::vector<std::string>managedTarget(const std::vector<std::string>&before,const std::vector<std::string>&active,const std::vector<std::string>&history,const std::vector<std::string>&protect){
+  auto owned=history;owned.insert(owned.end(),active.begin(),active.end());auto out=filtered(before,owned,protect);auto seen=canonicalSet(out);for(auto&s:active)if(seen.insert(canonical(s)).second)out.push_back(s);return out;
+}
+static bool managedProjectionMatches(const std::vector<std::string>&target,const std::vector<std::string>&base,const std::vector<std::string>&live,const std::vector<std::string>&active,const std::vector<std::string>&history,const std::vector<std::string>&protect){
+  auto files=base;files.insert(files.end(),live.begin(),live.end());return canonicalSet(target)==canonicalSet(managedTarget(files,active,history,protect));
+}
+static bool managedAlreadyApplied(const std::vector<std::string>&target,const std::vector<std::string>&before,const std::vector<std::string>&base,const std::vector<std::string>&live,const std::vector<std::string>&core){
+  auto expected=canonicalSet(target);return canonicalSet(before)==expected&&canonicalSet(base)==expected&&canonicalSet(live)==expected&&canonicalSet(core)==expected;
+}
+static std::vector<std::string>checkedCidrs(const J&object,const char*key){
+  auto it=object.find(key);if(it==object.end()||!it->is_array())throw std::runtime_error(std::string("Clash UI synchronization: missing CIDR snapshot ")+key);std::vector<std::string>out;for(auto&item:*it){if(!item.is_string())throw std::runtime_error(std::string("Clash UI synchronization: non-string CIDR in ")+key);out.push_back(item.get<std::string>());}canonicalSet(out);return out;
+}
+static std::vector<std::string>managedCoreCidrs(const J&config){
+  if(!config.is_object()||!config.contains("tun")||!config.at("tun").is_object())throw std::runtime_error("Clash UI synchronization: running core did not expose the TUN configuration");return checkedCidrs(config.at("tun"),"route-exclude-address");
+}
+static bool managedWrapperOwned(const std::string&script,const std::string&id){
+  if(id.empty()||id.find_first_not_of("0123456789abcdef-")!=std::string::npos)return false;const std::string begin="// BEGIN STEAM DOWNLOAD BYPASS WRAPPER ",end="// END STEAM DOWNLOAD BYPASS WRAPPER ";int begins=0,ends=0;bool opened=false;for(auto&line:lines(script)){if(line.rfind(begin,0)==0){if(line!=begin+id||opened||ends)return false;begins++;opened=true;}if(line.rfind(end,0)==0){if(line!=end+id||!opened)return false;ends++;opened=false;}}return begins==1&&ends==1&&!opened;
+}
+static bool managedCommitPending(const J&marker){
+  if(!marker.is_object()||!marker.contains("phase")||!marker.at("phase").is_string())throw std::runtime_error("Clash UI synchronization: commit marker is malformed; preserve pending recovery data");auto phase=marker.at("phase").get<std::string>();if(phase!="pending"&&phase!="settled")throw std::runtime_error("Clash UI synchronization: commit marker has an unknown phase; preserve pending recovery data");return phase=="pending";
+}
+static std::vector<std::string>managedCommitExpected(const J&marker,const std::string&instance){
+  if(instance.empty()||text(marker,"instanceId")!=instance)throw std::runtime_error("Clash UI synchronization: commit marker belongs to another installation");return checkedCidrs(marker,"expectedCidrs");
+}
 
 static unsigned long long windowNumber(HWND window){return (unsigned long long)(uintptr_t)window;}
 static J windowState(HWND window){auto foreground=GetForegroundWindow();DWORD pid=0;GetWindowThreadProcessId(window,&pid);return {{"foregroundHwnd",windowNumber(foreground)},{"clashHwnd",windowNumber(window)},{"clashPid",pid},{"clashForeground",foreground==window},{"clashVisible",bool(IsWindowVisible(window))},{"clashIsIconic",bool(IsIconic(window))},{"clashExists",bool(IsWindow(window))}};}
@@ -281,7 +309,8 @@ static void validateOfficialGuiProfile(const J&request){
   wchar_t roaming[MAX_PATH]{};sdb_gui::hr(SHGetFolderPathW(nullptr,CSIDL_APPDATA,nullptr,SHGFP_TYPE_CURRENT,roaming),"cannot locate current user's Clash profile");auto expected=fs::weakly_canonical(fs::path(roaming)/L"io.github.clash-verge-rev.clash-verge-rev");auto supplied=text(request,"base");if(supplied.empty()||CompareStringOrdinal(fs::weakly_canonical(pathOf(supplied)).c_str(),-1,expected.c_str(),-1,TRUE)!=CSTR_EQUAL)throw std::runtime_error("Clash UI synchronization: custom or portable profiles are unsupported by this version");
 }
 static std::vector<std::string> retainedFileCidrs(const J&request){auto base=pathOf(text(request,"base"));auto cidrs=readList(readFile(base/L"config.yaml"),"tun","route-exclude-address"),runtime=readList(readFile(base/L"clash-verge.yaml"),"tun","route-exclude-address");cidrs.insert(cidrs.end(),runtime.begin(),runtime.end());sdb_gui::canonicalSet(cidrs);return cidrs;}
-static J checkOfficialTunGUI(const J&request){validateOfficialGuiProfile(request);sdb_gui::Apartment com;sdb_gui::Editor editor;editor.requireState();auto state=editor.stateReport();if(!state.at("guiStatePreserved").get<bool>())throw std::runtime_error("Clash UI synchronization: background state preflight failed");return {{"ready",true},{"guiStatePreserved",true},{"monitor",state},{"method","official-tun-editor-legacy-save"}};}
+static void ensureManagedCommitSettled(const J&request);
+static J checkOfficialTunGUI(const J&request){validateOfficialGuiProfile(request);ensureManagedCommitSettled(request);sdb_gui::Apartment com;sdb_gui::Editor editor;editor.requireState();auto state=editor.stateReport();if(!state.at("guiStatePreserved").get<bool>())throw std::runtime_error("Clash UI synchronization: background state preflight failed");return {{"ready",true},{"guiStatePreserved",true},{"monitor",state},{"method","official-tun-editor-legacy-save"}};}
 static J syncOfficialTunGUI(const J&request){
   auto owned=strings(request.value("managedCidrs",J::array())),protect=strings(request.value("baselineCidrs",J::array()));validateOfficialGuiProfile(request);
   sdb_gui::canonicalSet(owned);sdb_gui::canonicalSet(protect);auto retained=retainedFileCidrs(request);sdb_gui::Apartment com;sdb_gui::Editor editor;try{editor.open();auto before=editor.read(),target=sdb_gui::filtered(before,owned,protect);
@@ -292,6 +321,68 @@ static J syncOfficialTunGUI(const J&request){
   std::set<std::string>keep=sdb_gui::canonicalSet(target);std::vector<std::string>removed;for(auto&s:before)if(!keep.count(sdb_gui::canonical(s)))removed.push_back(s);
   editor.requireState();auto state=editor.stateReport();if(!state.at("guiStatePreserved").get<bool>())throw std::runtime_error("Clash UI synchronization: background state changed after official Save");
   return {{"synchronized",true},{"guiStatePreserved",true},{"monitor",state},{"beforeCidrs",before},{"expectedCidrs",verified},{"removedCidrs",removed},{"method","official-tun-editor-legacy-save"}};
+  }catch(const std::exception&e){throw std::runtime_error(editor.describe(e.what()));}
+}
+
+static bool managedSamePath(const std::string&a,const std::string&b){return !a.empty()&&!b.empty()&&CompareStringOrdinal(fs::weakly_canonical(pathOf(a)).c_str(),-1,fs::weakly_canonical(pathOf(b)).c_str(),-1,TRUE)==CSTR_EQUAL;}
+static J managedFiles(const fs::path&base){return {{"base",readFile(base/L"config.yaml")},{"live",readFile(base/L"clash-verge.yaml")},{"script",readFile(base/L"profiles"/L"Script.js")}};}
+static void requireManagedIdentity(const J&request){
+  auto instance=text(request,"instanceId"),dataRoot=text(request,"dataRoot");if(instance.empty()||dataRoot.empty())throw std::runtime_error("Clash UI synchronization: installation identity or data directory is missing");auto data=pathOf(dataRoot);auto settings=readJson(data/L"settings.json"),installation=readJson(data/L"installation.json");
+  if(text(settings,"instanceId")!=instance||text(installation,"instanceId")!=instance||text(installation,"productId")!="5bcfb496-8858-4c0d-bc14-e09bc7fb7985"||text(installation,"dataLayout")!="install-directory"||text(settings,"ownerSid").empty()||text(settings,"ownerSid")!=text(installation,"ownerSid")||!managedSamePath(text(settings,"base"),text(request,"base"))||!managedSamePath(text(installation,"base"),text(request,"base"))||!managedSamePath(text(settings,"work"),dataRoot)||!managedSamePath(text(installation,"dataRoot"),dataRoot)||!managedSamePath(utf8((pathOf(text(installation,"installRoot"))/L"data").wstring()),dataRoot))throw std::runtime_error("Clash UI synchronization: settings or installation identity changed; no managed Save submitted");
+}
+static void settleManagedCommit(const fs::path&data,const std::string&instance,const std::vector<std::string>&expected){
+  auto markerPath=data/L"ui-sync-commit.json";auto marker=readJson(markerPath);sdb_gui::managedCommitPending(marker);if(sdb_gui::canonicalSet(sdb_gui::managedCommitExpected(marker,instance))!=sdb_gui::canonicalSet(expected))throw std::runtime_error("Clash UI synchronization: commit target changed; preserve pending recovery data");marker["phase"]="settled";marker["settledAt"]=iso();writeJson(markerPath,marker);
+}
+// Recovery never opens or edits the TUN dialog. Construction checks that no
+// application modal remains; only an exact committed file/core projection and
+// unchanged window state can release the persistent uncertainty barrier.
+static void ensureManagedCommitSettled(const J&request){
+  auto dataRoot=text(request,"dataRoot");if(dataRoot.empty())return;auto data=pathOf(dataRoot),markerPath=data/L"ui-sync-commit.json";if(!fs::exists(markerPath))return;auto marker=readJson(markerPath);auto pending=sdb_gui::managedCommitPending(marker);auto instance=text(request,"instanceId");auto expected=sdb_gui::canonicalSet(sdb_gui::managedCommitExpected(marker,instance));if(!pending)return;
+  validateOfficialGuiProfile(request);requireManagedIdentity(request);selectedPipe=wide(text(request,"pipeName","verge-mihomo"));sdb_gui::Apartment com;sdb_gui::Editor editor;
+  try {auto files=managedFiles(pathOf(text(request,"base")));auto base=sdb_gui::canonicalSet(readList(text(files,"base"),"tun","route-exclude-address")),live=sdb_gui::canonicalSet(readList(text(files,"live"),"tun","route-exclude-address"));auto core=sdb_gui::canonicalSet(sdb_gui::managedCoreCidrs(rpc("/configs")));editor.requireState();if(base!=expected||live!=expected||core!=expected)throw std::runtime_error("Clash UI synchronization: pending Save has not reached its exact file/core target; recovery remains pending");requireManagedIdentity(request);if(readJson(markerPath)!=marker)throw std::runtime_error("Clash UI synchronization: pending commit marker changed during read-only verification");auto state=editor.stateReport();if(!state.at("guiStatePreserved").get<bool>())throw std::runtime_error("Clash UI synchronization: read-only pending Save verification changed window state");settleManagedCommit(data,instance,sdb_gui::managedCommitExpected(marker,instance));}catch(const std::exception&e){throw std::runtime_error(editor.describe(e.what()));}
+}
+struct ManagedGuiSnapshot {
+  J request,files;fs::path data,base;std::string instance;
+  std::vector<std::string>active,history,protect;
+  explicit ManagedGuiSnapshot(const J&input):request(input),data(pathOf(text(input,"dataRoot"))),base(pathOf(text(input,"base"))),instance(text(input,"instanceId")),active(sdb_gui::checkedCidrs(input,"managedCidrs")),history(sdb_gui::checkedCidrs(input,"managedCidrsHistory")),protect(sdb_gui::checkedCidrs(input,"baselineCidrs")){
+    if(text(input,"dataRoot").empty()||instance.empty())throw std::runtime_error("Clash UI synchronization: installation identity or data directory is missing");validateOfficialGuiProfile(request);requireCurrent();files=managedFiles(base);if(!sdb_gui::managedWrapperOwned(text(files,"script"),instance))throw std::runtime_error("Clash UI synchronization: this installation no longer owns the global script wrapper");
+  }
+  void requireCurrent()const {
+    if(fs::exists(data/L"stop.request"))throw std::runtime_error("Clash UI synchronization: stopping was requested; no managed Save submitted");
+    requireManagedIdentity(request);
+    auto state=readJson(data/L"state.json");if(sdb_gui::canonicalSet(sdb_gui::checkedCidrs(state,"managedCidrs"))!=sdb_gui::canonicalSet(active)||sdb_gui::canonicalSet(sdb_gui::checkedCidrs(state,"managedCidrsHistory"))!=sdb_gui::canonicalSet(history))throw std::runtime_error("Clash UI synchronization: the active CIDR or ownership snapshot changed; retry a fresh generation");
+    auto baseline=readJson(data/L"baseline.json");if(!baseline.contains("base")||!baseline.at("base").is_string()||!baseline.contains("live")||!baseline.at("live").is_string())throw std::runtime_error("Clash UI synchronization: baseline exclusion data is incomplete");auto original=readList(text(baseline,"base"),"tun","route-exclude-address"),runtime=readList(text(baseline,"live"),"tun","route-exclude-address");original.insert(original.end(),runtime.begin(),runtime.end());if(sdb_gui::canonicalSet(original)!=sdb_gui::canonicalSet(protect))throw std::runtime_error("Clash UI synchronization: baseline protection changed; no managed Save submitted");
+    if(!sdb_gui::managedWrapperOwned(readFile(base/L"profiles"/L"Script.js"),instance))throw std::runtime_error("Clash UI synchronization: managed script ownership changed; no managed Save submitted");
+  }
+  void beforeCommit()const {requireCurrent();if(managedFiles(base)!=files)throw std::runtime_error("Clash UI synchronization: configuration files changed concurrently; no managed Save submitted");}
+};
+
+// The resident worker launches this entry in a separate, serialized process.
+// A stop/generation check is performed only before commit: after requesting
+// Save the official application's asynchronous transaction must settle.
+static J syncManagedTunGUI(const J&request){
+  const auto end=GetTickCount64()+sdb_gui::OPERATION_MS;ensureManagedCommitSettled(request);ManagedGuiSnapshot snapshot(request);selectedPipe=wide(text(request,"pipeName","verge-mihomo"));sdb_gui::Apartment com;sdb_gui::Editor editor;
+  try {
+    if(editor.stateReport(false).at("before").at("clashForeground").get<bool>())throw std::runtime_error("Clash UI synchronization: managed synchronization is deferred while Clash is in the foreground");
+    editor.open();auto before=editor.read();auto target=sdb_gui::managedTarget(before,snapshot.active,snapshot.history,snapshot.protect);
+    auto baseCidrs=readList(text(snapshot.files,"base"),"tun","route-exclude-address"),liveCidrs=readList(text(snapshot.files,"live"),"tun","route-exclude-address");
+    if(!sdb_gui::managedProjectionMatches(target,baseCidrs,liveCidrs,snapshot.active,snapshot.history,snapshot.protect))throw std::runtime_error("Clash UI synchronization: GUI/file non-owned exclusion conflict; no managed Save submitted");
+    snapshot.beforeCommit();auto coreCidrs=sdb_gui::managedCoreCidrs(rpc("/configs"));editor.requireState();bool skipped=sdb_gui::managedAlreadyApplied(target,before,baseCidrs,liveCidrs,coreCidrs);bool saved=false;
+    if(skipped){snapshot.beforeCommit();editor.cancel();}
+    else {editor.save(before,target,nullptr,[&]{snapshot.beforeCommit();writeJson(snapshot.data/L"ui-sync-commit.json",{{"phase","pending"},{"instanceId",snapshot.instance},{"expectedCidrs",target},{"time",iso()}});});settleManagedCommit(snapshot.data,snapshot.instance,target);saved=true;}
+    // A no-op still proves the visible editor and every active projection.
+    // Save readback also detects a superficially successful but stale cache.
+    if(saved){editor.open();auto after=editor.read();if(sdb_gui::canonicalSet(after)!=sdb_gui::canonicalSet(target))throw std::runtime_error("Clash UI synchronization: managed editor readback does not match the requested active list");editor.cancel();}
+    bool verifiedFiles=false,verifiedCore=false;std::string lastVerification="configuration did not settle";
+    for(;;){
+      editor.requireState();if(GetTickCount64()>=end)throw std::runtime_error("Clash UI synchronization: managed projection verification timed out; "+lastVerification);
+      try {auto current=managedFiles(snapshot.base);auto currentBase=readList(text(current,"base"),"tun","route-exclude-address"),currentLive=readList(text(current,"live"),"tun","route-exclude-address");auto expected=sdb_gui::canonicalSet(target);verifiedFiles=sdb_gui::canonicalSet(currentBase)==expected&&sdb_gui::canonicalSet(currentLive)==expected&&sdb_gui::managedWrapperOwned(text(current,"script"),snapshot.instance);auto currentCore=sdb_gui::managedCoreCidrs(rpc("/configs"));verifiedCore=sdb_gui::canonicalSet(currentCore)==expected;lastVerification="file/core exclusions or managed wrapper do not match the confirmed editor";}catch(const std::exception&e){verifiedFiles=false;verifiedCore=false;lastVerification=e.what();}
+      editor.requireState();if(verifiedFiles&&verifiedCore)break;
+      Sleep(100);
+    }
+    std::vector<std::string>added,removed;auto oldSet=sdb_gui::canonicalSet(before),newSet=sdb_gui::canonicalSet(target);for(auto&s:target)if(!oldSet.count(sdb_gui::canonical(s)))added.push_back(s);for(auto&s:before)if(!newSet.count(sdb_gui::canonical(s)))removed.push_back(s);
+    editor.requireState();auto state=editor.stateReport();if(!state.at("guiStatePreserved").get<bool>())throw std::runtime_error("Clash UI synchronization: background state changed during managed synchronization");
+    return {{"synchronized",true},{"guiStatePreserved",true},{"monitor",state},{"beforeCidrs",before},{"expectedCidrs",target},{"addedCidrs",added},{"removedCidrs",removed},{"verifiedFiles",verifiedFiles},{"verifiedCore",verifiedCore},{"saved",saved},{"skipped",skipped},{"method","official-tun-editor-legacy-save"}};
   }catch(const std::exception&e){throw std::runtime_error(editor.describe(e.what()));}
 }
 
@@ -330,4 +421,19 @@ static void guiProjectionTest(){
   require(sdb_gui::equivalentEditProbe("1.1.1.1/32, 1.1.1.1/32","1.1.1.1/32, 1.1.1.1/32 ")&&!sdb_gui::equivalentEditProbe("1.1.1.1/32","8.8.8.8/32")&&!sdb_gui::equivalentEditProbe("1.1.1.1/32","1.1.1.1/32")&&!sdb_gui::equivalentEditProbe("1.1.1.1/32","not-a-cidr"),"Diagnostic edit proof changed the original exclusion set or made no actual edit");
   require(!sdb_gui::preservesRetainedCidrs({"1.1.1.1/32"},{"1.1.1.1/32","9.9.9.9/32"},{"1.1.1.1/32","9.9.9.9/32"}),"GUI save could erase a later file-only user exclusion");
   auto protectedTarget=sdb_gui::filtered({"1.1.1.1/32","8.8.8.8/32","9.9.9.9/32"},{"1.1.1.1/32","8.8.8.8/32"},{"1.1.1.1/32"});require(sdb_gui::preservesRetainedCidrs(protectedTarget,{"1.1.1.1/32","9.9.9.9/32"},{"9.9.9.9/32","1.1.1.1/32"})&&!sdb_gui::preservesRetainedCidrs(protectedTarget,{"1.1.1.1/32","9.9.9.9/32"},{"1.1.1.1/32","9.9.9.9/32","4.2.2.2/32"}),"Retained-CIDR guard rejected protected baseline data or accepted a concurrent file edit");
+  std::vector<std::string>userCidrs{"9.9.9.9/32","2001:DB8::/32","192.0.2.0/24"},active{"8.8.8.8/32"},history{"1.1.1.1/32","8.8.8.8/32"},protect{"1.1.1.1/32"};auto userAndOld=userCidrs;userAndOld.push_back("1.1.1.1/32");auto managed=sdb_gui::managedTarget(userAndOld,active,history,protect);auto expected=userAndOld;expected.push_back("8.8.8.8/32");require(managed==expected,"Managed GUI additions changed baseline, later user CIDRs, IPv6, or existing order");
+  auto expired=sdb_gui::managedTarget({"9.9.9.9/32","1.1.1.1/32","8.8.8.8/32"},{},{"1.1.1.1/32","8.8.8.8/32"},{"1.1.1.1/32"});require(expired==std::vector<std::string>({"9.9.9.9/32","1.1.1.1/32"}),"Managed GUI expiry kept inactive ownership or removed protected/user CIDRs");
+  require(sdb_gui::managedTarget(userCidrs,active,history,protect)==std::vector<std::string>({"9.9.9.9/32","2001:DB8::/32","192.0.2.0/24","8.8.8.8/32"}),"Managed GUI reconciliation resurrected historical baseline or inactive IPs");
+  require(sdb_gui::managedProjectionMatches(managed,managed,userAndOld,active,history,protect),"Owned-only file/GUI lag prevented safe managed additions");
+  auto fileOnly=managed;fileOnly.push_back("4.2.2.2/32");require(!sdb_gui::managedProjectionMatches(managed,fileOnly,userAndOld,active,history,protect),"Managed Save could erase a later file-only user exclusion");
+  require(!sdb_gui::managedProjectionMatches(fileOnly,managed,userAndOld,active,history,protect),"Managed Save could restore an unknown stale GUI-only exclusion");
+  require(sdb_gui::managedAlreadyApplied(managed,managed,managed,managed,managed)&&!sdb_gui::managedAlreadyApplied(managed,userAndOld,managed,managed,managed)&&!sdb_gui::managedAlreadyApplied(managed,managed,userAndOld,managed,managed)&&!sdb_gui::managedAlreadyApplied(managed,managed,managed,userAndOld,managed)&&!sdb_gui::managedAlreadyApplied(managed,managed,managed,managed,userAndOld),"Managed no-op skipped a stale GUI, base, runtime file, or running core");
+  int rejectedCidrs=0;for(auto bad:{J{{"cidrs",J::array({"8.8.8.8/32",42})}},J::object(),J{{"cidrs",J::array({"invalid"})}}})try{sdb_gui::checkedCidrs(bad,"cidrs");}catch(...){rejectedCidrs++;}require(rejectedCidrs==3,"Managed ownership snapshots silently discarded invalid CIDR data");
+  std::string ownedScript="// BEGIN STEAM DOWNLOAD BYPASS WRAPPER 0123-abcd\r\nfunction main(c) {return c;}\r\n// END STEAM DOWNLOAD BYPASS WRAPPER 0123-abcd\r\n";require(sdb_gui::managedWrapperOwned(ownedScript,"0123-abcd")&&!sdb_gui::managedWrapperOwned(ownedScript,"different")&&!sdb_gui::managedWrapperOwned(ownedScript+ownedScript,"0123-abcd")&&!sdb_gui::managedWrapperOwned("// END STEAM DOWNLOAD BYPASS WRAPPER 0123-abcd\n// BEGIN STEAM DOWNLOAD BYPASS WRAPPER 0123-abcd\n","0123-abcd"),"Managed GUI synchronization accepted missing, foreign, duplicated, or malformed script ownership");
+  int rejectedCore=0;for(auto bad:{J::object(),J{{"tun",J::object()}},J{{"tun",{{"route-exclude-address",J::array({false})}}}}})try{sdb_gui::managedCoreCidrs(bad);}catch(...){rejectedCore++;}require(rejectedCore==3&&sdb_gui::managedCoreCidrs({{"tun",{{"route-exclude-address",J::array()}}}}).empty(),"Managed core verification accepted absent or malformed exclusion data");
+  J commit={{"phase","pending"},{"instanceId","0123-abcd"},{"expectedCidrs",{"1.1.1.1/32","2001:DB8::/32"}},{"time","test"}};require(sdb_gui::managedCommitPending(commit)&&!sdb_gui::managedCommitPending({{"phase","settled"}}),"Managed commit marker confused pending and completed Save transactions");
+  int malformedMarkers=0;for(auto bad:{J::object(),J{{"phase",false}},J::array(),J{{"phase","unknown"}}})try{sdb_gui::managedCommitPending(bad);}catch(...){malformedMarkers++;}require(malformedMarkers==4,"Malformed or unknown-phase commit marker silently released the pending Save barrier");
+  int foreignMarkers=0;for(auto id:{"","foreign-instance"})try{sdb_gui::managedCommitExpected(commit,id);}catch(...){foreignMarkers++;}require(foreignMarkers==2,"Managed commit recovery accepted a missing or foreign installation identity");
+  int malformedTargets=0;for(auto bad:{J{{"instanceId","0123-abcd"}},J{{"instanceId","0123-abcd"},{"expectedCidrs",J::array({42})}},J{{"instanceId","0123-abcd"},{"expectedCidrs",J::array({"invalid"})}}})try{sdb_gui::managedCommitExpected(bad,"0123-abcd");}catch(...){malformedTargets++;}require(malformedTargets==3,"Managed commit recovery accepted missing, partially parsed, or invalid target CIDRs");
+  require(sdb_gui::canonicalSet(sdb_gui::managedCommitExpected(commit,"0123-abcd"))==sdb_gui::canonicalSet({"1.1.1.1/32","2001:db8::/32"})&&sdb_gui::managedCommitExpected({{"instanceId","0123-abcd"},{"expectedCidrs",J::array()}},"0123-abcd").empty(),"Managed commit target verification changed CIDRs or rejected a verified empty list");
 }
