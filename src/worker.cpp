@@ -70,17 +70,50 @@ static J connectionCDNs(const J&connections,const std::string&steamPath){
 }
 
 struct Handle{HANDLE h=INVALID_HANDLE_VALUE;Handle()=default;explicit Handle(HANDLE v):h(v){}~Handle(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);}Handle(const Handle&)=delete;Handle&operator=(const Handle&)=delete;};
-static DWORD pipeIO(HANDLE pipe,void*buf,DWORD size,bool writing){Handle e(CreateEventW(nullptr,TRUE,FALSE,nullptr));OVERLAPPED ov{};ov.hEvent=e.h;DWORD n=0;BOOL ok=writing?WriteFile(pipe,buf,size,&n,&ov):ReadFile(pipe,buf,size,&n,&ov);if(!ok){auto err=GetLastError();if(err==ERROR_BROKEN_PIPE&&!writing)return 0;if(err==ERROR_MORE_DATA&&!writing)return n;if(err!=ERROR_IO_PENDING)throw std::runtime_error("Mihomo pipe IO failed: "+std::to_string(err));if(WaitForSingleObject(e.h,6000)!=WAIT_OBJECT_0){CancelIoEx(pipe,&ov);WaitForSingleObject(e.h,INFINITE);throw std::runtime_error("Mihomo API timeout");}if(!GetOverlappedResult(pipe,&ov,&n,FALSE)){err=GetLastError();if(err==ERROR_BROKEN_PIPE&&!writing)return 0;if(err==ERROR_MORE_DATA&&!writing)return n;throw std::runtime_error("Mihomo pipe response failed: "+std::to_string(err));}}return n;}
-static J rpc(const std::string&url,const std::string&method="GET",const J&body=nullptr){
+static DWORD pipeIO(HANDLE pipe,void*buf,DWORD size,bool writing,DWORD timeoutMs=6000){Handle e(CreateEventW(nullptr,TRUE,FALSE,nullptr));OVERLAPPED ov{};ov.hEvent=e.h;DWORD n=0;BOOL ok=writing?WriteFile(pipe,buf,size,&n,&ov):ReadFile(pipe,buf,size,&n,&ov);if(!ok){auto err=GetLastError();if(err==ERROR_BROKEN_PIPE&&!writing)return 0;if(err==ERROR_MORE_DATA&&!writing)return n;if(err!=ERROR_IO_PENDING)throw std::runtime_error("Mihomo pipe IO failed: "+std::to_string(err));if(WaitForSingleObject(e.h,timeoutMs)!=WAIT_OBJECT_0){CancelIoEx(pipe,&ov);WaitForSingleObject(e.h,INFINITE);throw std::runtime_error("Mihomo API timeout");}if(!GetOverlappedResult(pipe,&ov,&n,FALSE)){err=GetLastError();if(err==ERROR_BROKEN_PIPE&&!writing)return 0;if(err==ERROR_MORE_DATA&&!writing)return n;throw std::runtime_error("Mihomo pipe response failed: "+std::to_string(err));}}return n;}
+struct RpcOptions {
+  DWORD ioTimeoutMs=6000;
+  DWORD connectTimeoutMs=6000;
+  ULONGLONG deadline=0;
+  J* diagnostic=nullptr;
+};
+static J rpc(const std::string&url,const std::string&method="GET",const J&body=nullptr,const RpcOptions&options={}){
+  const auto started=GetTickCount64();std::string phase="connecting";size_t received=0;int status=0;
+  auto observe=[&]{if(options.diagnostic){auto&d=*options.diagnostic;d["endpoint"]=url;d["method"]=method;d["phase"]=phase;d["elapsedMs"]=GetTickCount64()-started;d["bytesReceived"]=received;d["httpStatus"]=status;d["ioTimeoutMs"]=options.ioTimeoutMs;if(options.deadline)d["totalBudgetMs"]=options.deadline>started?options.deadline-started:0;}};
+  auto waitBudget=[&](){if(!options.deadline)return options.ioTimeoutMs;auto now=GetTickCount64();if(now>=options.deadline)throw std::runtime_error("Mihomo API total deadline exceeded");return (DWORD)std::min<ULONGLONG>(options.ioTimeoutMs,options.deadline-now);};
+  try {
   auto pipePath=std::wstring(L"\\\\.\\pipe\\")+selectedPipe;const wchar_t*name=pipePath.c_str();
-  HANDLE rawPipe=INVALID_HANDLE_VALUE;auto connectStart=GetTickCount64();for(;;){rawPipe=CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);if(rawPipe!=INVALID_HANDLE_VALUE)break;auto error=GetLastError();if(error!=ERROR_PIPE_BUSY)throw std::runtime_error("Mihomo pipe unavailable: "+std::to_string(error));if(GetTickCount64()-connectStart>=6000)throw std::runtime_error("Mihomo pipe connection timeout");WaitNamedPipeW(name,100);}Handle p(rawPipe);
+  HANDLE rawPipe=INVALID_HANDLE_VALUE;auto connectStart=GetTickCount64();for(;;){(void)waitBudget();rawPipe=CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);if(rawPipe!=INVALID_HANDLE_VALUE)break;auto error=GetLastError();if(error!=ERROR_PIPE_BUSY)throw std::runtime_error("Mihomo pipe unavailable: "+std::to_string(error));if(GetTickCount64()-connectStart>=options.connectTimeoutMs)throw std::runtime_error("Mihomo pipe connection timeout");WaitNamedPipeW(name,std::min<DWORD>(100,waitBudget()));}Handle p(rawPipe);
   if(p.h==INVALID_HANDLE_VALUE)throw std::runtime_error("Mihomo pipe unavailable: "+std::to_string(GetLastError()));
+  phase="sending";observe();
   auto payload=body.is_null()?"":body.dump();auto request=method+" "+url+" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "+std::to_string(payload.size())+"\r\n\r\n"+payload;
-  size_t sent=0;while(sent<request.size())sent+=pipeIO(p.h,request.data()+sent,(DWORD)(request.size()-sent),true);
-  std::string response;std::array<char,16384> buf{};for(;;){auto n=pipeIO(p.h,buf.data(),buf.size(),false);if(!n)break;response.append(buf.data(),n);if(response.size()>16*1024*1024)throw std::runtime_error("Mihomo response exceeded limit");}
-  auto pos=response.find("\r\n\r\n");if(pos==std::string::npos)throw std::runtime_error("Invalid HTTP response");auto headers=response.substr(0,pos);auto data=response.substr(pos+4);int code=0;std::istringstream hs(headers);std::string http;hs>>http>>code;if(code<200||code>=300)throw std::runtime_error("Mihomo HTTP "+std::to_string(code));
+  size_t sent=0;while(sent<request.size())sent+=pipeIO(p.h,request.data()+sent,(DWORD)(request.size()-sent),true,waitBudget());
+  phase="waiting-response";observe();
+  std::string response;std::array<char,16384> buf{};for(;;){auto n=pipeIO(p.h,buf.data(),buf.size(),false,waitBudget());if(!n)break;if(!received&&options.diagnostic)(*options.diagnostic)["firstByteMs"]=GetTickCount64()-started;response.append(buf.data(),n);received=response.size();if(!status&&response.find("\r\n\r\n")!=std::string::npos){std::istringstream h(response);std::string http;h>>http>>status;phase="reading-response";}observe();if(response.size()>16*1024*1024)throw std::runtime_error("Mihomo response exceeded limit");}
+  phase="parsing-response";observe();
+  auto pos=response.find("\r\n\r\n");if(pos==std::string::npos)throw std::runtime_error("Invalid HTTP response");auto headers=response.substr(0,pos);auto data=response.substr(pos+4);int code=0;std::istringstream hs(headers);std::string http;hs>>http>>code;status=code;
   if(lower(headers).find("transfer-encoding: chunked")!=std::string::npos){std::string decoded;size_t offset=0;for(;;){auto line=data.find("\r\n",offset);if(line==std::string::npos)throw std::runtime_error("Invalid chunk header");size_t n=std::stoul(data.substr(offset,line-offset),nullptr,16);offset=line+2;if(!n)break;if(n>data.size()-offset)throw std::runtime_error("Invalid chunk length");decoded+=data.substr(offset,n);offset+=n+2;}data=std::move(decoded);}
-  return trim(data).empty()?J::object():J::parse(data);
+  if(code<200||code>=300){auto message=std::string("Mihomo HTTP ")+std::to_string(code);if(options.diagnostic){auto error=J::parse(data,nullptr,false);if(error.is_object()){auto detail=text(error,"message",text(error,"error"));if(!detail.empty())message+=": "+detail.substr(0,2048);}}throw std::runtime_error(message);}
+  auto result=trim(data).empty()?J::object():J::parse(data);phase="completed";observe();return result;
+  }catch(const std::exception&e){observe();if(options.diagnostic){(*options.diagnostic)["error"]=e.what();throw std::runtime_error(std::string(e.what())+" ["+method+" "+url+", phase="+phase+", elapsedMs="+std::to_string(GetTickCount64()-started)+", bytesReceived="+std::to_string(received)+", httpStatus="+std::to_string(status)+"]");}throw;}
+}
+// Only lifecycle full reloads receive a longer deadline. Resident polling keeps
+// the original six-second I/O policy and does not create these diagnostic logs.
+static J reloadConfiguration(const fs::path&dir){
+  const auto started=GetTickCount64();J record={{"engine","4.0.3-r3"},{"pid",GetCurrentProcessId()},{"startedAt",iso()},{"configurationApplied",false},{"dnsFlushed",false},{"configurationBudgetMs",120000},{"dnsBudgetMs",6000}};std::string phase="reading-settings";J trace;
+  auto save=[&](const char*event){record["event"]=event;record["phase"]=phase;record["time"]=iso();record["elapsedMs"]=GetTickCount64()-started;
+    try {auto journal=dir/L"reload-events.log";std::error_code ec;auto size=fs::file_size(journal,ec);if(!ec&&size>512*1024){auto previous=dir/L"reload-events.log.1";fs::remove(previous,ec);ec.clear();fs::rename(journal,previous,ec);if(ec)throw std::runtime_error("Cannot rotate reload-events.log: "+ec.message());}std::ofstream out(journal,std::ios::binary|std::ios::app);auto line=record.dump(-1,' ',true)+"\n";if(!out||!out.write(line.data(),line.size()))throw std::runtime_error("Cannot append reload-events.log");}catch(const std::exception&e){record["diagnosticWriteError"]=e.what();}
+    try{writeJson(dir/L"reload-latest.json",record);}catch(const std::exception&e){record["diagnosticWriteError"]=e.what();}
+  };
+  save("reload-started");
+  try {
+    auto settings=readJson(dir/L"settings.json");selectedPipe=wide(text(settings,"pipeName","verge-mihomo"));auto live=pathOf(text(settings,"base"))/L"clash-verge.yaml";
+    phase="configuration";save("configuration-request-started");RpcOptions full;full.ioTimeoutMs=120000;full.connectTimeoutMs=120000;full.deadline=GetTickCount64()+120000;full.diagnostic=&trace;
+    rpc("/configs","PUT",{{"path",utf8(live.wstring())}},full);record["configurationRPC"]=trace;record["configurationApplied"]=true;save("configuration-request-completed");
+    phase="dns-flush";save("dns-flush-started");trace=J::object();RpcOptions dns;dns.deadline=GetTickCount64()+6000;dns.diagnostic=&trace;
+    try{rpc("/cache/dns/flush","POST",nullptr,dns);record["dnsFlushed"]=true;record["dnsRPC"]=trace;save("dns-flush-completed");}catch(const std::exception&e){record["dnsRPC"]=trace;record["warning"]=e.what();save("dns-flush-warning");}
+    phase="completed";record["reloaded"]=true;save("reload-completed");return record;
+  }catch(const std::exception&e){if(phase=="configuration")record["configurationRPC"]=trace;record["reloaded"]=false;record["error"]=e.what();save("reload-failed");throw std::runtime_error(std::string(e.what())+"; reload phase="+phase+"; elapsedMs="+std::to_string(GetTickCount64()-started)+"; diagnostic="+utf8((dir/L"reload-latest.json").wstring()));}
 }
 static void check(DWORD code,const char*what){if(code)throw std::runtime_error(std::string(what)+": "+std::to_string(code));}
 struct Iface{ULONG index=0,metric=0;bool physical=false,virtualAdapter=false,connected=false;std::string name;};
@@ -172,7 +205,7 @@ struct Worker{
       std::vector<std::string> domains;for(auto&d:p)if(d.rfind("+.",0)!=0&&domains.size()<64)domains.push_back(d);for(size_t i=0;i<domains.size();i+=3){std::vector<std::future<std::pair<std::string,J>>> jobs;for(size_t j=i;j<std::min(i+3,domains.size());j++)jobs.push_back(std::async(std::launch::async,[d=domains[j]](){try{return std::make_pair(d,rpc("/dns/query?name="+d+"&type=A"));}catch(const std::exception&e){return std::make_pair(d,J{{"error",e.what()}});}}));for(auto&job:jobs){auto [d,result]=job.get();dnsQueries++;if(result.contains("error")){dnsFailures++;if(!dry)log("dns-query-skipped",{{"domain",d},{"error",result["error"]}});continue;}for(auto&a:result.value("Answer",J::array()))if(number(a,"type")==1&&remember(text(a,"data"),"DNS "+d,now))addedIPs++;}}state["lastDns"]=now;
     }
     auto c=cidrs(now);auto tunConfig=config.value("tun",J::object());bool tun=tunConfig.value("enable",false);int intercepted=0;for(auto&d:downloads)if(text(d.value("metadata",J::object()),"type")=="Tun")intercepted++;
-    status={{"engine","4.0.3-r2"},{"apiAvailable",api},{"tunEnabled",tun},{"steamPid",steam?J(steam):J(nullptr)},{"knownIPs",c.size()},{"knownDomains",p.size()},{"newIPs",addedIPs},{"newDomains",addedDomains},{"dnsQueries",dnsQueries},{"dnsFailures",dnsFailures},{"interceptedDownloadConnections",intercepted},{"unclassifiedSteamHTTPConnections",unclassifiedHTTP},{"unclassifiedSteamHTTPHosts",unclassifiedHosts},{"nativeDownloadConnections",nativeCount}};if(dry){status["dryRun"]=true;return status;}
+    status={{"engine","4.0.3-r3"},{"apiAvailable",api},{"tunEnabled",tun},{"steamPid",steam?J(steam):J(nullptr)},{"knownIPs",c.size()},{"knownDomains",p.size()},{"newIPs",addedIPs},{"newDomains",addedDomains},{"dnsQueries",dnsQueries},{"dnsFailures",dnsFailures},{"interceptedDownloadConnections",intercepted},{"unclassifiedSteamHTTPConnections",unclassifiedHTTP},{"unclassifiedSteamHTTPHosts",unclassifiedHosts},{"nativeDownloadConnections",nativeCount}};if(dry){status["dryRun"]=true;return status;}
     if(api&&(!routesInitialized||now-number(state,"lastRoutes")>60000||addedIPs||state.value("lastTun",!tun)!=tun||lastRoutedCidrs!=c)){
       auto result=maintainRoutes({{"cidrs",tun?J(c):J::array()},{"ownedRoutes",state["ownedRoutes"]},{"adjustedTunRoutes",state["adjustedTunRoutes"]},{"tunDevice",text(tunConfig,"device")}},net);state["ownedRoutes"]=result["ownedRoutes"];state["adjustedTunRoutes"]=result["adjustedTunRoutes"];state["lastRoutes"]=now;state["routePolicyVersion"]=3;verified.clear();for(auto&ip:strings(result["verifiedIPs"]))verified.insert(ip);routesInitialized=true;lastRoutedCidrs=c;
       if(number(result,"created")||number(result,"released")||number(result,"adjusted")||number(result,"restored")||!result["conflicts"].empty())log("routes-updated",{{"created",result["created"]},{"released",result["released"]},{"adjusted",result["adjusted"]},{"restored",result["restored"]},{"verifiedIPs",verified.size()},{"conflicts",result["conflicts"]},{"gateway",result["gateway"]["name"]}});
@@ -233,13 +266,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){WSADATA ws{};WSAStartup(MAKEW
   if(argc>3&&std::wstring(argv[1])==L"--sync-managed-ui"&&std::wstring(argv[2])==L"--dir"){auto data=fs::path(argv[3]);auto request=readJson(data/L"ui-sync-input.json");if(fs::weakly_canonical(pathOf(text(request,"dataRoot")))!=fs::weakly_canonical(data))throw std::runtime_error("Synchronization data directory does not match its request");auto result=runManagedRequest(request);writeJson(data/L"ui-sync-output.json",result);return result.value("synchronized",false)?0:1;}
   if(argc>3&&std::wstring(argv[1])==L"--apply-managed-ui"){auto result=runManagedRequest(readJson(fs::path(argv[2])));writeJson(fs::path(argv[3]),result);return result.value("synchronized",false)?0:1;}
   if(argc>3&&std::wstring(argv[1])==L"--release-routes"&&std::wstring(argv[2])==L"--dir"){auto stateFile=fs::path(argv[3])/L"state.json";if(fs::exists(stateFile)){WinNet network;output(releaseOwned(readJson(stateFile),network));}return 0;}
-  if(argc>3&&std::wstring(argv[1])==L"--reload"&&std::wstring(argv[2])==L"--dir"){auto settings=readJson(fs::path(argv[3])/L"settings.json");selectedPipe=wide(text(settings,"pipeName","verge-mihomo"));auto live=pathOf(text(settings,"base"))/L"clash-verge.yaml";rpc("/configs","PUT",{{"path",utf8(live.wstring())}});try{rpc("/cache/dns/flush","POST");}catch(...){}return 0;}
+  if(argc>3&&std::wstring(argv[1])==L"--reload"&&std::wstring(argv[2])==L"--dir"){output(reloadConfiguration(fs::path(argv[3])));return 0;}
   bool forceDNS=argc>1&&std::wstring(argv[1])==L"--dns-test";bool dry=forceDNS||(argc>1&&std::wstring(argv[1])==L"--dry-run");if(argc>2&&std::wstring(argv[1])==L"--dir")dir=fs::path(argv[2]);if(argc>3&&dry&&std::wstring(argv[2])==L"--dir")dir=fs::path(argv[3]);
   Worker worker(dir);if(dry){if(forceDNS)worker.state["lastDns"]=0;output(worker.tick(true));return 0;}
   auto instance=wide(text(worker.settings,"instanceId"));if(instance.empty())throw std::runtime_error("Installation identity is missing");auto mutexName=std::wstring(L"Local\\SteamDownloadBypass-")+instance;HANDLE rawMutex=CreateMutexW(nullptr,TRUE,mutexName.c_str());auto err=GetLastError();Handle mutex(rawMutex);if(!rawMutex||err==ERROR_ALREADY_EXISTS)throw std::runtime_error("Updater already running");
   if(worker.uiSync.stopping())throw std::runtime_error("Updater is stopped for configuration cleanup");
   writeJson(dir/L"worker-control.json",{{"protocol",1},{"pid",GetCurrentProcessId()},{"instanceId",utf8(instance)}});
-  writeFile(dir/L"worker.lock",std::to_string(GetCurrentProcessId()));worker.log("worker-started",{{"pid",GetCurrentProcessId()},{"engine","4.0.3-r2"}});
+  writeFile(dir/L"worker.lock",std::to_string(GetCurrentProcessId()));worker.log("worker-started",{{"pid",GetCurrentProcessId()},{"engine","4.0.3-r3"}});
   for(;;){
     if(worker.uiSync.stopping()){
       worker.log("worker-stopping",{{"guiSyncInProgress",worker.uiSync.active()}});
@@ -248,7 +281,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){WSADATA ws{};WSAStartup(MAKEW
       while(worker.uiSync.active()){if(auto result=worker.uiSync.poll()){auto event=text(*result,"event");result->erase("event");worker.log(event,*result);}if(worker.uiSync.active())Sleep(200);}
       writeJson(dir/L"worker-control.json",{{"protocol",1},{"pid",GetCurrentProcessId()},{"instanceId",utf8(instance)},{"stopped",true}});worker.log("worker-stopped");return 0;
     }
-    try{worker.tick();}catch(const std::exception&e){if(worker.lastError!=e.what()){worker.log("update-failed",{{"error",e.what()}});worker.lastError=e.what();}worker.status["engine"]="4.0.3-r2";worker.status["checkedAt"]=iso();worker.status["workerPid"]=GetCurrentProcessId();worker.status["lastError"]=e.what();worker.status.update(worker.uiSync.status());writeJson(dir/L"status.json",worker.status);}
+    try{worker.tick();}catch(const std::exception&e){if(worker.lastError!=e.what()){worker.log("update-failed",{{"error",e.what()}});worker.lastError=e.what();}worker.status["engine"]="4.0.3-r3";worker.status["checkedAt"]=iso();worker.status["workerPid"]=GetCurrentProcessId();worker.status["lastError"]=e.what();worker.status.update(worker.uiSync.status());writeJson(dir/L"status.json",worker.status);}
     auto sleepEnd=GetTickCount64()+std::clamp<long long>(number(worker.settings,"pollSeconds",5),1,300)*1000;while(GetTickCount64()<sleepEnd&&!worker.uiSync.stopping())Sleep(200);
   }
 }catch(const std::exception&e){if(argc<=1||std::wstring(argv[1])==L"--dir")try{writeJson(dir/L"native-error.json",{{"time",iso()},{"error",e.what()}});}catch(...){}output({{"error",e.what()}});return 1;} }

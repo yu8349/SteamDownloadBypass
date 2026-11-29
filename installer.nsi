@@ -6,18 +6,18 @@
 !include "x64.nsh"
 !include "WinVer.nsh"
 Name "Steam 下载直连助手"
-OutFile "dist\SteamDownloadBypass-Setup-4.0.3-r2-x64.exe"
+OutFile "dist\SteamDownloadBypass-Setup-4.0.3-r3-x64.exe"
 InstallDir "$PROGRAMFILES64\Steam Download Bypass"
 InstallDirRegKey HKCU "Software\SteamDownloadBypass" "InstallRoot"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "4.0.3.1"
+VIProductVersion "4.0.3.2"
 VIAddVersionKey /LANG=2052 "ProductName" "Steam 下载直连助手"
 VIAddVersionKey /LANG=2052 "FileDescription" "Steam Download Bypass Setup"
-VIAddVersionKey /LANG=2052 "FileVersion" "4.0.3 r2"
-VIAddVersionKey /LANG=2052 "ProductVersion" "4.0.3 r2"
+VIAddVersionKey /LANG=2052 "FileVersion" "4.0.3 r3"
+VIAddVersionKey /LANG=2052 "ProductVersion" "4.0.3 r3"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Steam Download Bypass contributors"
 Var SteamDir
 Var ClashBase
@@ -220,7 +220,7 @@ Section "安装"
   File "payload\ThirdPartyNotices.txt"
   File "payload\使用说明.txt"
   Call EmptyResult
-  nsExec::ExecToStack /TIMEOUT=300000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
+  nsExec::ExecToStack /TIMEOUT=600000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Install -InstallRoot "$INSTDIR" -Options "$OptionsFile" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"
@@ -236,7 +236,7 @@ Section "安装"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\SteamDownloadBypass" "InstallRoot" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayName" "Steam 下载直连助手"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.3 r2"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "DisplayVersion" "4.0.3 r3"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamDownloadBypass" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
@@ -290,7 +290,7 @@ Function un.onInit
 FunctionEnd
 Section "Uninstall"
   DetailPrint "正在等待后台同步正常结束并清理 Clash 配置，请保持 Clash 运行，暂勿切换窗口或强制结束进程。"
-  nsExec::ExecToStack /TIMEOUT=600000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
+  nsExec::ExecToStack /TIMEOUT=900000 '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\Manage.ps1" -Action Uninstall -InstallRoot "$INSTDIR" -Result "$ResultFile"'
   Pop $R0
   Pop $R1
   ReadINIStr $R2 $ResultFile "Result" "OK"

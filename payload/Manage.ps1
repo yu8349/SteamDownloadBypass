@@ -47,21 +47,46 @@ function Remove-OwnedData([string]$candidate,[switch]$AllowLegacy){
   Assert-DataRoot $candidate -AllowLegacy:$AllowLegacy
   if(Test-Path -LiteralPath $candidate){Remove-Item -LiteralPath (Full $candidate) -Recurse -Force}
 }
-function Run([string]$exe,[string[]]$arguments,[int]$timeout=45000){
+function Run([string]$exe,[string[]]$arguments,[int]$timeout=45000,$execution=$null){
+  if($null -ne $execution -and $execution -isnot [System.Management.Automation.PSReference]){throw '配置检查诊断参数必须是引用。'}
   $proc=[Diagnostics.Process]::new()
+  $clock=[Diagnostics.Stopwatch]::StartNew();$stdout=$null;$stderr=$null;$started=$false
+  $details=[ordered]@{executable=[IO.Path]::GetFileName($exe);arguments=@($arguments);startedAt=[DateTime]::UtcNow.ToString('o');timeoutMs=$timeout;elapsedMs=0;timedOut=$false;exitCode=$null;stdout='';stderr='';stdoutLength=0;stderrLength=0;stdoutTruncated=$false;stderrTruncated=$false;error=$null}
+  if($null -ne $execution){$execution.Value=$details}
   try {
     $quoted=@($arguments|ForEach-Object {'"'+$_.Replace('"','\"')+'"'})
     $proc.StartInfo=[Diagnostics.ProcessStartInfo]::new()
     $proc.StartInfo.FileName=$exe;$proc.StartInfo.Arguments=$quoted -join ' '
     $proc.StartInfo.UseShellExecute=$false;$proc.StartInfo.CreateNoWindow=$true
     $proc.StartInfo.RedirectStandardOutput=$true;$proc.StartInfo.RedirectStandardError=$true
-    try{if(-not $proc.Start()){throw '无法启动配置检查程序。'}}catch{throw ('无法启动 '+$exe+'：'+$_.Exception.Message)}
+    $proc.StartInfo.StandardOutputEncoding=$utf8;$proc.StartInfo.StandardErrorEncoding=$utf8
+    try{if(-not $proc.Start()){throw '无法启动配置检查程序。'};$started=$true}catch{throw ('无法启动 '+$exe+'：'+$_.Exception.Message)}
     $stdout=$proc.StandardOutput.ReadToEndAsync();$stderr=$proc.StandardError.ReadToEndAsync()
-    if(-not $proc.WaitForExit($timeout)){try{$proc.Kill();$proc.WaitForExit()}catch{};throw '验证程序运行超时。'}
+    if(-not $proc.WaitForExit($timeout)){
+      $details.timedOut=$true
+      try{$proc.Kill();$null=$proc.WaitForExit(5000)}catch{}
+      throw ('验证程序运行超时（外层期限 '+$timeout+' ms）。')
+    }
     $output=$stdout.GetAwaiter().GetResult();$errorOutput=$stderr.GetAwaiter().GetResult()
-    if($proc.ExitCode -ne 0){$details=$output+$errorOutput;throw ('配置检查失败。'+$details.Substring(0,[math]::Min(900,$details.Length)))}
+    $details.exitCode=$proc.ExitCode
+    if($proc.ExitCode -ne 0){$message=$output+$errorOutput;throw ('配置检查失败（exitCode='+$proc.ExitCode+'）。'+$message.Substring(0,[math]::Min(4000,$message.Length)))}
     return $output
-  } finally {$proc.Dispose()}
+  } catch {
+    $details.error=$_.Exception.Message
+    $failure=[InvalidOperationException]::new($details.error,$_.Exception);$failure.Data['Execution']=$details
+    throw $failure
+  } finally {
+    $clock.Stop();$details.elapsedMs=[long]$clock.ElapsedMilliseconds
+    if($started){try{if($proc.HasExited){$details.exitCode=$proc.ExitCode}}catch{}}
+    foreach($stream in @(@{name='stdout';task=$stdout},@{name='stderr';task=$stderr})){
+      if($null -eq $stream.task){continue}
+      try{
+        if($stream.task.Wait(1000)){$captured=$stream.task.GetAwaiter().GetResult();$details[$stream.name+'Length']=$captured.Length;$details[$stream.name+'Truncated']=$captured.Length -gt 32768;$details[$stream.name]=$captured.Substring(0,[math]::Min(32768,$captured.Length))}
+        else{$details[$stream.name]='[output capture did not finish within cleanup budget]'}
+      }catch{$details[$stream.name]='[output capture failed: '+$_.Exception.Message+']'}
+    }
+    $proc.Dispose()
+  }
 }
 function Read-Inputs([string]$base,$fallback=$null){
   $paths=@{script=(Join-Path $base 'profiles\Script.js');base=(Join-Path $base 'config.yaml');live=(Join-Path $base 'clash-verge.yaml')};$values=@{}
@@ -103,7 +128,7 @@ function Read-WorkerControl($record){
 function Stop-ElapsedMilliseconds([long]$started){return [math]::Floor(1000.0*([Diagnostics.Stopwatch]::GetTimestamp()-$started)/[Diagnostics.Stopwatch]::Frequency)}
 function Wait-StopPoll {Start-Sleep -Milliseconds 200}
 function Stop-OwnedTask($record,[switch]$Disable){
-  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.1-r4','4.0.2','4.0.3','4.0.3-r2')){throw '此管理器不支持该安装版本的停止协议，未修改任务或配置。'}
+  if($record.version -notin @('4.0.0','4.0.1','4.0.1-r2','4.0.1 r2','4.0.1-r3','4.0.1 r3','4.0.1-r4','4.0.2','4.0.3','4.0.3-r2','4.0.3-r3')){throw '此管理器不支持该安装版本的停止协议，未修改任务或配置。'}
   $task=Get-ScheduledTask -TaskName $record.taskName -ErrorAction SilentlyContinue
   if($task -and (@($task.Actions).Count -ne 1 -or (Full $task.Actions[0].Execute) -ne (Full $record.executable) -or $task.Actions[0].Arguments -ne ('--dir "'+$record.dataRoot+'"'))){throw '同名计划任务属于其他程序，已停止操作。'}
   if($task -and $Disable){Disable-ScheduledTask -TaskName $record.taskName -ErrorAction Stop|Out-Null}
@@ -158,7 +183,39 @@ function Start-OwnedTask($record){
   Register-ScheduledTask -TaskName $record.taskName -Action $action -Trigger $trigger -Principal $principal -Settings $setting -Description 'Steam download CDN updates and verified physical-interface bypass.' -Force|Out-Null
   Start-ScheduledTask -TaskName $record.taskName
 }
-function Reload([string]$exe,[string]$data){try{Run $exe @('--reload','--dir',$data) 15000|Out-Null;return $true}catch{return $false}}
+function Write-LifecycleLog([string]$data,$entry){
+  $events=Join-Path $data 'lifecycle-events.log';$previous=$events+'.1';$latest=Join-Path $data 'lifecycle-latest.json'
+  $failure=Join-Path $data $(if($entry.action -eq 'InstallRollback'){'lifecycle-rollback-failure.json'}else{'lifecycle-failure.json'})
+  foreach($p in @($data,$events,$previous,$latest,($latest+'.setup.tmp'),$failure,($failure+'.setup.tmp'))){Ensure-NoLinks $p}
+  foreach($p in @($events,$previous,$latest,($latest+'.setup.tmp'),$failure,($failure+'.setup.tmp'))){if((Test-Path -LiteralPath $p) -and -not (Test-Path -LiteralPath $p -PathType Leaf)){throw '生命周期诊断目标不是普通文件。'}}
+  $line=($entry|ConvertTo-Json -Depth 30 -Compress)+[Environment]::NewLine
+  $bytes=$utf8.GetByteCount($line);if($bytes -gt 262144){throw '生命周期诊断记录超过大小限制。'}
+  if((Test-Path -LiteralPath $events) -and (Get-Item -LiteralPath $events).Length+$bytes -gt 524288){Move-Item -LiteralPath $events -Destination $previous -Force}
+  [IO.File]::AppendAllText($events,$line,$utf8)
+  Save $latest $entry
+  if($entry.event -like '*failed'){Save $failure $entry}
+}
+function Reload([string]$exe,[string]$data,[string]$action='Unknown',[string]$phase='reload'){
+  $clock=[Diagnostics.Stopwatch]::StartNew();$startedAt=[DateTime]::UtcNow.ToString('o');$execution=$null
+  $entry=[ordered]@{action=$action;phase=$phase;event='reload-started';startedAt=$startedAt;elapsedMs=0;outerTimeoutMs=150000;error=$null;execution=$null}
+  try{Write-LifecycleLog $data $entry}catch{}
+  try {
+    $output=Run $exe @('--reload','--dir',$data) 150000 ([ref]$execution)
+    $clock.Stop();$entry.event='reload-completed';$entry.elapsedMs=[long]$clock.ElapsedMilliseconds;$entry.execution=$execution
+    if($output){try{$entry['nativeResult']=$output|ConvertFrom-Json}catch{}}
+    try{Write-LifecycleLog $data $entry}catch{}
+    return [pscustomobject]$entry
+  } catch {
+    $primary=$_.Exception;$clock.Stop();$entry.event='reload-failed';$entry.elapsedMs=[long]$clock.ElapsedMilliseconds
+    $entry.error=$primary.Message.Substring(0,[math]::Min(16384,$primary.Message.Length));$entry.execution=if($null -ne $execution){$execution}else{$primary.Data['Execution']}
+    $logged=$true;try{Write-LifecycleLog $data $entry}catch{$logged=$false}
+    $location=Join-Path $data $(if($action -eq 'InstallRollback'){'lifecycle-rollback-failure.json'}else{'lifecycle-failure.json'});$logNote=if($logged){'诊断记录：'+$location}else{'诊断记录写入失败，原始错误已保留；预期位置：'+$location}
+    $summary=$entry.error.Substring(0,[math]::Min(400,$entry.error.Length))
+    $failure=[InvalidOperationException]::new(('内核完整配置刷新未确认（耗时 '+$entry.elapsedMs+' ms）。'+$logNote+'。具体原因：'+$summary),$primary)
+    $failure.Data['LifecycleFailure']=$true;$failure.Data['Lifecycle']=$entry
+    throw $failure
+  }
+}
 function Assert-UiState($value){
   if($value.guiStatePreserved -isnot [bool] -or -not $value.guiStatePreserved){throw '未能确认 Clash 的焦点保护及窗口状态，已停止操作并保留恢复资料。'}
   if($value.monitor.foregroundUnchanged -isnot [bool]){throw 'Clash 后台同步缺少有效的原始前台状态诊断，已停止操作并保留恢复资料。'}
@@ -167,7 +224,7 @@ function Assert-UiState($value){
   }
 }
 function Assert-StandardClashBase([string]$candidate){
-  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.3 r2 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
+  if((Full $candidate) -ne (Full (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'))){throw '4.0.3 r3 仅支持当前账户的默认 Clash Verge Rev 配置目录，不支持便携版或自定义配置目录；安装目录仍可自由选择。'}
 }
 function Validate-Paths {
   $script:base=Full (Ini 'ClashBase');$script:steamDir=Full (Ini 'SteamDir');$script:core=Full (Ini 'Core');$script:pipe=Ini 'Pipe' 'verge-mihomo'
@@ -214,10 +271,10 @@ try {
     $current=Read-Inputs $base
     if(-not $existing -and $current.script -match 'BEGIN STEAM TUN BYPASS|BEGIN STEAM DOWNLOAD BYPASS'){throw '检测到其他版本正在管理此配置，已取消安装。'}
     $exe=Join-Path $InstallRoot 'SteamDownloadBypass.exe';$instance=if($existing){$existing.instanceId}else{[guid]::NewGuid().ToString()}
-    $record=[pscustomobject]@{productId=$productId;version='4.0.3-r2';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
+    $record=[pscustomobject]@{productId=$productId;version='4.0.3-r3';dataLayout='install-directory';ownerSid=$sid.Value;instanceId=$instance;installRoot=(Full $InstallRoot);dataRoot=$dataRoot;base=$base;taskName=($product+'-'+$sid.Value);executable=$exe}
     $validator=Join-Path $InstallRoot 'MihomoValidator.exe'
-    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.3-r2'}
-    $beforeChanged=$false;$createdTask=$false;$createdData=$false
+    $settings=@{base=$base;work=$dataRoot;core=$validator;steam=(Join-Path $steamDir 'steam.exe');steamLog=(Join-Path $steamDir 'logs\content_log.txt');pipeName=$pipe;taskName=$record.taskName;instanceId=$instance;ownerSid=$sid.Value;pollSeconds=5;dnsRefreshSeconds=60;idleDnsRefreshSeconds=600;retainDays=7;maxIPs=1024;engine='4.0.3-r3'}
+    $beforeChanged=$false;$createdTask=$false;$createdData=$false;$installStartedAt=[DateTime]::UtcNow.ToString('o');$installClock=[Diagnostics.Stopwatch]::StartNew()
     try {
       Assert-DataRoot $dataRoot
       Protected-Directory $InstallRoot
@@ -241,24 +298,34 @@ try {
         Apply-Inputs $base $current $after;$beforeChanged=$true
       }
       Save (Join-Path $dataRoot 'settings.json') $settings;Save (Join-Path $dataRoot 'installation.json') $record
-      if(-not (Reload $exe $dataRoot)){throw '无法将安装配置应用到运行中的 mihomo，已停止安装。'}
+      Reload $exe $dataRoot 'Install' 'apply-installation'|Out-Null
       $createdTask=$true;Start-OwnedTask $record
       Save (Join-Path $InstallRoot 'installation.json') $record
       foreach($name in @('setup-input.json','setup-output.json','setup-candidate.yaml')){$p=Join-Path $dataRoot $name;if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force}}
       Put 'OK' '1';Put 'DataRoot' $dataRoot;Put 'OwnerSid' $sid.Value;Put 'Message' '安装完成，后台任务已启动。';exit 0
     } catch {
-      $recovered=$true
-      if($createdTask){Stop-OwnedTask $record;Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction SilentlyContinue}
+      $installFailure=$_;$recovered=$true;$rollbackError='';$keepDiagnostics=$installFailure.Exception.Data['LifecycleFailure'] -eq $true
+      if($createdTask){try{Stop-OwnedTask $record;Unregister-ScheduledTask -TaskName $record.taskName -Confirm:$false -ErrorAction SilentlyContinue}catch{Put 'KeepFiles' '1';throw ([InvalidOperationException]::new(($installFailure.Exception.Message+' 后台停止未确认，未继续回滚：'+$_.Exception.Message),$installFailure.Exception))}}
       if($beforeChanged){try{
         $files=@{script=(Join-Path $base 'profiles\Script.js');base=(Join-Path $base 'config.yaml');live=(Join-Path $base 'clash-verge.yaml')}
         foreach($key in $files.Keys){$present=[IO.File]::ReadAllText($files[$key]);if($present -eq $after.$key){Atomic $files[$key] $current[$key]}elseif($present -ne $current[$key]){$recovered=$false}}
-        if(-not (Reload $exe $dataRoot)){$recovered=$false}
-      }catch{$recovered=$false}}
+        Reload $exe $dataRoot 'InstallRollback' 'restore-installation'|Out-Null
+      }catch{$recovered=$false;$rollbackError=$_.Exception.Message;$keepDiagnostics=$true}}
       if($existing){try{Start-OwnedTask $existing}catch{}}
-      elseif($recovered -and $createdData){
+      elseif($recovered -and $createdData -and -not $keepDiagnostics){
         try{Remove-OwnedData $dataRoot}catch{Put 'KeepFiles' '1';throw}
       }else{Put 'KeepFiles' '1'}
-      throw
+      if($keepDiagnostics){
+        $installClock.Stop();$originalLifecycle=$installFailure.Exception.Data['Lifecycle']
+        $primaryError=if($null -ne $originalLifecycle){$originalLifecycle.error}else{$installFailure.Exception.Message}
+        $failureSummary=[ordered]@{action='Install';phase='installation';event='installation-failed';installationComplete=$false;startedAt=$installStartedAt;elapsedMs=[long]$installClock.ElapsedMilliseconds;error=$primaryError;rollbackError=$rollbackError;rollbackConfirmed=$recovered;execution=if($null -ne $originalLifecycle){$originalLifecycle.execution}else{$installFailure.Exception.Data['Execution']}}
+        try{Write-LifecycleLog $dataRoot $failureSummary}catch{}
+        $failureMessage='安装未完成，程序和 data 诊断资料已保留。诊断位置：'+(Join-Path $dataRoot 'lifecycle-failure.json')+'。具体原因：'+$primaryError.Substring(0,[math]::Min(400,$primaryError.Length))
+        if($rollbackError){$failureMessage+=' 安装回滚也未确认，详见 lifecycle-rollback-failure.json。'}
+        $failure=[InvalidOperationException]::new($failureMessage,$installFailure.Exception);$failure.Data['LifecycleFailure']=$true;$failure.Data['Lifecycle']=$failureSummary
+        throw $failure
+      }
+      throw $installFailure
     }
   }
   if($Action -eq 'Uninstall'){
@@ -300,7 +367,7 @@ try {
       $ui=Json (Join-Path $dataRoot 'uninstall-ui-output.json')
       if($ui.synchronized -isnot [bool] -or -not $ui.synchronized -or $null -eq $ui.expectedCidrs){throw '未能确认 Clash 设置界面的排除项已同步。'}
       Assert-UiState $ui
-      if(-not (Reload $record.executable $dataRoot)){throw 'Clash 界面已保存，但运行内核的完整配置刷新未通过，已保留恢复资料。'}
+      try{Reload $record.executable $dataRoot 'Uninstall' 'after-official-gui-save'|Out-Null}catch{throw ([InvalidOperationException]::new(('Clash 界面已保存，但'+$_.Exception.Message),$_.Exception))}
       $request.base=$record.base;$request.pipeName=$settings.pipeName;$request.expectedCidrs=@($ui.expectedCidrs);$request.routeState=$state
       Save (Join-Path $dataRoot 'uninstall-verify-input.json') $request
       Run $record.executable @('--verify-uninstall',(Join-Path $dataRoot 'uninstall-verify-input.json'),(Join-Path $dataRoot 'uninstall-verify-output.json')) 30000|Out-Null
