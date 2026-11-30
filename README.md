@@ -2,7 +2,7 @@
 
 为 Windows 上的 Steam IPv4 游戏下载自动学习 CDN 地址，维护物理网卡直出路由，并同步 Clash Verge Rev 的 TUN 排除网段。
 
-当前版本是 **4.2.0**。可从 [Windows x64 安装包](dist/SteamDownloadBypass-Setup-4.2.0-x64.exe) 下载，安装前查看下方的环境要求和验证范围。用 PowerShell 运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '<安装包路径>'`，与 [4.2.0 校验清单](dist/SHA256SUMS-4.2.0.txt) 中对应 EXE 的一行比对。
+当前版本是 **4.2.0**。可从 [Windows x64 安装包](https://github.com/yu8349/SteamDownloadBypass/releases/tag/v4.2.0) 下载，安装前查看下方的环境要求和验证范围。
 
 ## 4.2.0 状态
 
