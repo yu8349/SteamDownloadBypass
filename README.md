@@ -2,11 +2,13 @@
 
 为 Windows 上的 Steam IPv4 游戏下载自动学习 CDN 地址，维护物理网卡直出路由，并同步 Clash Verge Rev 的 TUN 排除网段。
 
+当前版本是 **4.2.0**。可从 [Windows x64 安装包](dist/SteamDownloadBypass-Setup-4.2.0-x64.exe) 下载，安装前查看下方的环境要求和验证范围。用 PowerShell 运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '<安装包路径>'`，与 [4.2.0 校验清单](dist/SHA256SUMS-4.2.0.txt) 中对应 EXE 的一行比对。
+
 ## 4.2.0 状态
 
 4.2.0 整合 `main` 的 4.1.0 与 `maintenance/4.0` 的 4.0.1～4.0.4，保留两条线的提交历史。旧分支、原标签和旧安装包保留，新版本使用 `v4.2.0` 及独立发行文件名。代码集成、双构建和原生／管理／私有管道／独立核心回归已完成；最终构建身份、包核验及尚待现场验证的项目见 [TESTING.md](TESTING.md)。
 
-本仓库仅保存在本机，没有 GitHub 远程地址。真实安装、卸载及升级由用户手动验证；4.2.0 CPU／内存尚未测量，不能沿用旧版数值或仅凭代码变化推断资源下降。
+真实安装、覆盖升级、卸载和现场 GUI／TUN 下载仍待验证。4.2.0 CPU／内存尚未测量。
 
 ## 功能
 
@@ -62,8 +64,10 @@
 
 ## 发布与目录
 
-4.2.0 的 Setup EXE、源码 ZIP、修复 ZIP、分享 ZIP、版本说明及校验清单均独立命名。Git 只保存审核的源码、说明、安装 EXE 和校验；ZIP 留在本机、不提交。预置清单只有公开 CDN 域名，初始 IP 为空，不带个人订阅、节点、密钥、配置、已学习 IP 或运行日志。
+仓库包含源码、构建脚本、测试源码、已归档的历史安装包及校验清单。4.2.0 的源码、修复和分享 ZIP 由构建脚本生成，在校验清单中有各自条目，Git 中只保留安装 EXE 和文本文件。
 
-同级 `steam-bypass-distribution` 是开发／发布工作目录，包含工具及私有测试，不应整体分享；`SteamDownloadBypass-repository` 是本地 Git 仓库。集成临时工作树不代表新产品仓库，最终内容经核对后同步。两个常用目录不是自动同步副本。
+预置清单只包含公开 CDN 域名，初始 IP 为空。安装时生成的配置、学习记录、日志和升级备份留在用户机器上。反馈问题时，请只提供与复现有关且已脱敏的信息。
 
-分享只发送安装 EXE，不附带安装目录、data 或备份。版本记录见 [CHANGELOG.md](CHANGELOG.md)，用户说明见 [使用说明](payload/使用说明.txt)，第三方许可见 [ThirdPartyNotices.txt](payload/ThirdPartyNotices.txt)。
+查看 [版本记录](CHANGELOG.md)、[使用说明](payload/使用说明.txt)和[上传与发布检查清单](RELEASE-CHECKLIST.md)。
+
+项目代码的许可证尚待确定。nlohmann/json 的第三方许可证见 [ThirdPartyNotices.txt](payload/ThirdPartyNotices.txt)。
