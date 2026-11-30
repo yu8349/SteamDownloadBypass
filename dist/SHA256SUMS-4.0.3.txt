@@ -1,4 +1,0 @@
-707c73ca2a7d372a57727fd78e5ec8375f13c6564dde823824c297207910ef67  SteamDownloadBypass-Setup-4.0.3-x64.exe
-a8bd9d84cec5a6d2fd88191e8ef368b2f80b815c6c034b070ac7c02100842799  SteamDownloadBypass-Source-4.0.3.zip
-f7b581ebcdcb889add4e2cd255fb081b66df0df989325c3a9c98e8f54003a372  SteamDownloadBypass-UninstallFix-4.0.3.zip
-e9aeaaf734670c83e61e15943a022fd7992de4569db9388219a1310269ba1bb7  使用说明-4.0.3.txt
