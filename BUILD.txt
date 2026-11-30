@@ -78,9 +78,8 @@ Integrated behavior:
 
 Do not run tests against a user's active Clash controller, mutate its GUI or
 routes, start an installed worker or invoke the real setup/uninstaller as part
-of this development validation. Actual install/upgrade/uninstall remains manual.
-4.2.0 CPU/memory has not been measured; older figures or file-size changes are
-not evidence of current working-set or CPU improvements.
+of this development validation. See TESTING.md for the manual install, upgrade,
+and uninstall results and the 4.2.0 CPU/memory sample during a Steam download.
 
 Optional independent-core regression source tests/test-real-cores.cjs requires
 Node.js and explicit paths to the two core binaries plus a new private output
