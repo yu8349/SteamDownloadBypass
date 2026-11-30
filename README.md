@@ -48,11 +48,11 @@ TUN 排除列表更新会携带当前 `tun.enable`，避免 API 默认值意外�
 - `src/`：原生后台程序、控制接口与配置处理逻辑、JSON 依赖。
 - `payload/`：安装管理脚本、公开 CDN 种子域名和文档。
 - `installer.nsi`、`build.ps1`：安装包定义与构建脚本。
-- `dist/`：4.0、4.1 安装 EXE、使用说明及相应 SHA-256 校验清单。
+- `dist/`：4.1.0 安装 EXE 和相应的 SHA-256 校验清单。
 - [CHANGELOG.md](CHANGELOG.md)：版本记录。
 
 种子清单只包含公开 CDN 域名，初始 IP 列表为空。仓库不包含个人订阅、节点、密钥、Clash 配置、用户 SID、已学习 IP、安装数据、日志或本机测试记录。
 
-仓库不收录任何 ZIP 压缩包。构建脚本仍可在本机生成源码 ZIP、分享 ZIP，它们不会被 Git 跟踪。当前 `dist/SHA256SUMS.txt` 校验 4.1 安装 EXE 和当前使用说明；带版本号的清单对应相应安装包和说明。
+仓库不收录任何 ZIP 压缩包。构建脚本仍可在本机生成源码 ZIP、分享 ZIP，它们不会被 Git 跟踪。用 [4.1.0 校验清单](dist/SHA256SUMS-4.1.0.txt) 核对安装包。用户说明见 [使用说明](payload/使用说明.txt)。
 
 构建需要 Windows x64、支持 C++17 的 MinGW-w64，以及 NSIS 3.x，步骤见 [BUILD.txt](BUILD.txt)。仓库不包含编译器或 NSIS 工具目录。第三方组件信息见 [ThirdPartyNotices.txt](payload/ThirdPartyNotices.txt)。
