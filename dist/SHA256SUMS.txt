@@ -1,2 +1,0 @@
-2bd815b0ad7f1915dfcce90e6895b99ea21f018f33e80270770c39db29a71c6e  SteamDownloadBypass-Setup-4.0.1-x64.exe
-357cc9ffe7fd2abb0d455b43e3457b2dbb0e10487bb95298365b94320029eb6d  使用说明.txt
